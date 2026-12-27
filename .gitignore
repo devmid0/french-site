@@ -1,0 +1,13 @@
+# الملفات دي بتتولد من shared/ بـ ./scripts/sync-shared.sh
+site/assets/
+site/functions/
+staff/assets/
+staff/functions/
+
+# إعدادات محلية ومخرجات wrangler
+.wrangler/
+node_modules/
+wrangler.toml
+.dev.vars
+*.log
+.DS_Store

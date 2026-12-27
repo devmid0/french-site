@@ -1,0 +1,8 @@
+# انسخه لـ wrangler.toml واملا الـ id من `wrangler d1 list`
+name = "mme-karima"
+pages_build_output_dir = "site"
+
+[[d1_databases]]
+binding = "DB"                 # لازم يكون DB — الـAPI بيقرا env.DB
+database_name = "mme-karima-db"
+database_id = "47ffc79f-1219-46bd-9ed4-ca03c5160910"   # معرّف القاعدة، مش سر
