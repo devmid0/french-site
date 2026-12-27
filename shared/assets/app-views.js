@@ -31,6 +31,7 @@ function vHome() {
     ['Soleil', 8, 68, 1.6], ['Bac', 84, 62, .3], ['Étoile', 6, 90, 2.4], ['Bravo', 82, 86, 1],
   ];
   const cards = [
+    ['#/devoirs', 'مهام وكلمات حصة اليوم', 'Devoirs du jour', 'الكلمات المطلوب حفظها بنطقها والمهام المطلوبة للحصة الجاية.', IC.daily, 'var(--gold)', (c.daily_lessons || []).length],
     ['#/mots', 'القاموس والكلمات', 'Dictionnaire', `${vocabAll.length} كلمة بالصوت والبحث السريع وكروت الحفظ.`, IC.mots, 'var(--blue)', vocabAll.length],
     ['#/vocaux', 'التسجيلات الصوتية', 'Notes vocales', 'ريكوردات تلخيص ونطق من مدام كريمة زي الواتساب تمام.', IC.voice, 'var(--green)', (c.voices || []).length],
     ['#/prononciation', 'تدريب النطق', 'La prononciation', 'اسمع واختار، اسمع واكتب، واتكلم والموقع يصححلك.', IC.pron, 'var(--red)', null],
@@ -54,7 +55,8 @@ function vHome() {
     <p class="hero-tag">${heroTag}</p>
     <div class="eg-badge">🇪🇬 منهج الثانوية العامة المصرية · ${S.student ? `${esc(S.student.name)} (${gradeLabel(S.student.grade)})` : 'أولى وتانية وتالتة ثانوي'}</div>
     <div class="hero-cta">
-      <a class="btn primary" href="#/mots">افتح القاموس 📚</a>
+      <a class="btn primary" href="#/devoirs">📝 مهام وكلمات حصة اليوم</a>
+      <a class="btn ghost" href="#/mots">افتح القاموس 📚</a>
       <a class="btn green" href="#/vocaux">اسمع الريكوردات 🎙️</a>
       <a class="btn ghost" href="#/quiz">اختبر نفسك ⚡</a>
       ${!S.student ? `<button class="btn red" id="btnJoin">تسجيل الدخول / حساب جديد</button>` : ''}
@@ -547,6 +549,62 @@ function vCours() {
       ${books.length ? `<div class="unit-h">📚 كتب الثانوية العامة</div>${renderGroup(books, true)}` : ''}
       ${lessons.length ? `<div class="unit-h">📄 ملازم وشرح مدام كريمة</div>${renderGroup(lessons, false)}` : ''}
     ` : '<div class="empty">لسه مفيش كتب أو ملازم مرفوعة للصف ده 📄</div>');
+}
+
+/* ---------- DAILY LESSON TASKS & WORDS ---------- */
+function vDevoirs() {
+  const list = (S.content.daily_lessons || []).filter(d => matchesGrade(d.grade));
+  const doneMap = JSON.parse(localStorage.getItem('mme_done_tasks') || '{}');
+
+  app().innerHTML = secHead('مهام وكلمات حصة اليوم', 'devoirs & mots du jour', 'الكلمات المطلوب حفظها بنطقها الصحيح والمطلوب منك تجهيزه للحصة الجاية من مدام كريمة.') +
+    gradeFilterBar() +
+    (list.length ? list.map(d => {
+      const taskLines = String(d.tasks || '').split('\n').map(s => s.trim()).filter(Boolean);
+      const words = Array.isArray(d.words) ? d.words : [];
+      return `<div class="panel" style="margin-bottom:16px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+          <h3 style="font-size:1.18rem;flex:1">${esc(d.title)}</h3>
+          ${gradeTag(d.grade)}
+          ${d.next_date ? `<span class="grade-tag">📅 الحصة الجاية: ${esc(d.next_date)}</span>` : ''}
+        </div>
+        ${taskLines.length ? `
+          <div style="margin-bottom:14px">
+            <div style="font-size:.88rem;font-weight:700;color:var(--gold);margin-bottom:8px">✅ المطلوب للحصة الجاية:</div>
+            <div style="display:flex;flex-direction:column;gap:7px">
+              ${taskLines.map((t, idx) => {
+                const key = `${d.id}_${idx}`;
+                const checked = !!doneMap[key];
+                return `<label style="display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--line);cursor:pointer;${checked ? 'opacity:.65;text-decoration:line-through' : ''}">
+                  <input type="checkbox" data-task-key="${key}" ${checked ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--green)">
+                  <span style="flex:1;font-size:.94rem">${esc(t)}</span>
+                </label>`;
+              }).join('')}
+            </div>
+          </div>` : ''}
+        ${words.length ? `
+          <div>
+            <div style="font-size:.88rem;font-weight:700;color:var(--blue);margin-bottom:8px">🗣️ الكلمات المطلوب حفظها (${words.length} كلمة — دوس تسمع النطق):</div>
+            <div class="vlist">
+              ${words.map(w => `
+                <div class="vrow">
+                  <span class="fr fr-w">${esc(w.fr)}</span>
+                  <span class="ar-w">${esc(w.ar || '')}</span>
+                  ${speakBtn(w.fr, true)}
+                </div>`).join('')}
+            </div>
+          </div>` : ''}
+      </div>`;
+    }).join('')
+    : '<div class="empty">لسه مدام كريمة منزلتش مهام لحصة النهاردة.<br>أول ما تنزل المهام والكلمات هتظهر هنا فورًا 📝</div>');
+
+  document.querySelectorAll('[data-task-key]').forEach(cb => cb.onchange = () => {
+    const map = JSON.parse(localStorage.getItem('mme_done_tasks') || '{}');
+    const was = !!map[cb.dataset.taskKey];
+    map[cb.dataset.taskKey] = cb.checked;
+    localStorage.setItem('mme_done_tasks', JSON.stringify(map));
+    if (cb.checked && !was) award(3);
+    vDevoirs();
+  });
 }
 
 /* ---------- ANNOUNCEMENTS ---------- */

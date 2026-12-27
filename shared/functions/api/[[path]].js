@@ -176,7 +176,7 @@ function parseJsonColumn(raw, fallback) {
 
 /* ---------- content (public platform data) ---------- */
 async function buildContent(env) {
-  const [settingsRows, vocab, verbs, grammar, quizzes, pdfs, voices, anns] = await Promise.all([
+  const [settingsRows, vocab, verbs, grammar, quizzes, pdfs, voices, anns, dailies] = await Promise.all([
     env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('hero_tag','theme')").all(),
     env.DB.prepare('SELECT id, theme, grade, pos, fr, ar, example, example_ar FROM vocab ORDER BY theme, id').all(),
     env.DB.prepare('SELECT id, infinitive, ar, grp, grade, data FROM verbs ORDER BY id').all(),
@@ -185,6 +185,7 @@ async function buildContent(env) {
     env.DB.prepare('SELECT id, title, unit, grade, kind, external_url, size, created_at FROM pdfs ORDER BY id DESC').all(),
     env.DB.prepare('SELECT id, title, category, grade, duration, mime, size, created_at FROM voice_notes ORDER BY id DESC').all(),
     env.DB.prepare('SELECT id, text, grade, pinned, created_at FROM announcements ORDER BY pinned DESC, id DESC LIMIT 12').all(),
+    env.DB.prepare('SELECT id, title, grade, next_date, tasks, words, created_at FROM daily_lessons ORDER BY id DESC LIMIT 15').all(),
   ]);
 
   const settings = { hero_tag: '', theme: 'night' };
@@ -226,6 +227,10 @@ async function buildContent(env) {
     })),
     announcements: annList,
     announcement: annList.length ? { text: annList[0].text, created_at: annList[0].created_at, grade: annList[0].grade } : null,
+    daily_lessons: (dailies.results || []).map(d => ({
+      id: d.id, title: d.title, grade: d.grade || 'all', next_date: d.next_date || '',
+      tasks: d.tasks || '', words: parseJsonColumn(d.words, []), created_at: d.created_at,
+    })),
   };
 }
 
@@ -613,6 +618,30 @@ export async function onRequest({ request, env, params }) {
         return json({ ok: true }, 200, request);
       }
 
+      if (method === 'POST' && action === 'daily') {
+        const body = await readJson(request);
+        const title = String(body.title || '').trim().slice(0, 200);
+        const grade = normGrade(body.grade);
+        const nextDate = String(body.next_date || '').trim().slice(0, 80);
+        const tasks = String(body.tasks || '').trim().slice(0, 3000);
+        let words = [];
+        if (Array.isArray(body.words)) {
+          words = body.words.map(w => ({
+            fr: String(w.fr || '').trim().slice(0, 150),
+            ar: String(w.ar || '').trim().slice(0, 150),
+          })).filter(w => w.fr);
+        } else if (typeof body.words === 'string') {
+          words = examplePairs(body.words).map(([fr, ar]) => ({ fr: fr.slice(0, 150), ar: ar.slice(0, 150) })).filter(w => w.fr);
+        }
+        if (!title || (!tasks && !words.length)) {
+          return json({ error: 'اكتبي عنوان الحصة والمهام أو الكلمات المطلوب حفظها' }, 400, request);
+        }
+        const ins = await env.DB.prepare(
+          'INSERT INTO daily_lessons (title, grade, next_date, tasks, words) VALUES (?, ?, ?, ?, ?)'
+        ).bind(title, grade, nextDate, tasks, JSON.stringify(words)).run();
+        return json({ ok: true, id: ins && ins.meta ? ins.meta.last_row_id : null }, 200, request);
+      }
+
       if (method === 'POST' && action === 'vocab') {
         const body = await readJson(request);
         const theme = String(body.theme || '').trim().slice(0, 80) || 'عام';
@@ -764,7 +793,7 @@ export async function onRequest({ request, env, params }) {
         const body = await readJson(request);
         const keyed = {
           vocab: 'id', verbs: 'id', grammar: 'id', quizzes: 'id',
-          announcements: 'id', pdfs: 'id', voice_notes: 'id', students: 'code',
+          announcements: 'id', pdfs: 'id', voice_notes: 'id', daily_lessons: 'id', students: 'code',
         };
         const table = String(body.table || '');
         const key = keyed[table];

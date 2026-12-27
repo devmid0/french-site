@@ -57,6 +57,7 @@ function renderOwnerDashboard() {
 
     <div class="chips" style="margin-bottom:14px">
       <button class="btn green sm" id="oAddStu">➕ إضافة طالب يدويًا</button>
+      <button class="btn primary sm" id="oDailyMgr">📝 مهام وكلمات الحصة</button>
       <button class="btn primary sm" id="oTeacherPw">🔑 تعيين باسورد مدام كريمة</button>
       <button class="btn ghost sm" id="oOwnerPw">🛡️ تغيير باسورد الإدارة</button>
       <button class="btn ghost sm" id="oContentMgr">📚 إدارة المحتوى (${(counts.vocab||0)} كلمة · ${(counts.pdfs||0)} PDF · ${(counts.voices||0)} ريكورد)</button>
@@ -107,6 +108,7 @@ function renderOwnerDashboard() {
   $('#oStatF').onchange = e => { O_FILTER.status = e.target.value; renderOwnerDashboard(); };
 
   $('#oAddStu').onclick = () => openStudentModal(null);
+  $('#oDailyMgr').onclick = () => teacherDash('daily');
   $('#oTeacherPw').onclick = () => openTeacherPwModal();
   $('#oOwnerPw').onclick = () => openOwnerPwModal();
   $('#oContentMgr').onclick = () => teacherDash('manage');

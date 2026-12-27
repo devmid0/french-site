@@ -337,11 +337,13 @@ const IC = {
   pdf: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 13h6M9 17h6"/></svg>',
   voice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 12v0a8 8 0 0 1 16 0v0"/><path d="M4 14h2a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H4v-7zm16 0h-2a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2v-7z"/></svg>',
   ann: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 11l14-6v14L3 13v-2z"/><path d="M7 14l1.5 5"/></svg>',
+  daily: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5M8 17h3"/><path d="M15 15l2 2 3-4"/></svg>',
 };
 
 /* ---------- router & offline boot ---------- */
 const ROUTES = [
   ['', 'الرئيسية'],
+  ['devoirs', 'حصة اليوم'],
   ['mots', 'القاموس'],
   ['vocaux', 'الريكوردات'],
   ['prononciation', 'النطق'],
@@ -400,7 +402,7 @@ async function boot() {
     localStorage.setItem('mme_content_cache', JSON.stringify(fresh));
   } catch (e) {
     if (!S.content) {
-      S.content = { settings: { theme: 'night' }, vocab: [], verbs: [], grammar: [], quizzes: [], pdfs: [], voices: [], announcements: [], announcement: null };
+      S.content = { settings: { theme: 'night' }, vocab: [], verbs: [], grammar: [], quizzes: [], pdfs: [], voices: [], announcements: [], announcement: null, daily_lessons: [] };
     }
   }
 
@@ -434,7 +436,7 @@ function route() {
   else if (page === 'prof' || page === 'owner') page = '';
 
   const fn = {
-    '': vHome, 'mots': vMots, 'prononciation': vPron, 'verbes': vVerbes,
+    '': vHome, 'devoirs': vDevoirs, 'mots': vMots, 'prononciation': vPron, 'verbes': vVerbes,
     'grammaire': vGram, 'vocaux': vVocaux, 'quiz': vQuiz, 'cours': vCours,
     'annonces': vAnnonces, 'classement': vBoard,
     'prof': typeof vTeacher === 'function' ? vTeacher : vHome,

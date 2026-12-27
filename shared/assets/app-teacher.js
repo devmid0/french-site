@@ -29,6 +29,7 @@ let T_OV = null;
 const GRADE_OPTS = `<option value="all">كل الصفوف</option><option value="1">أولى ثانوي</option><option value="2">تانية ثانوي</option><option value="3">تالتة ثانوي</option>`;
 
 const T_SECTIONS = [
+  ['daily', '📝', 'مهام وكلمات حصة اليوم'],
   ['voice', '🎙️', 'تسجيل صوتي (فويس نوت)'],
   ['scan', '📷', 'تصوير ورقة أسئلة'],
   ['pdf', '📚', 'كتب وملازم PDF'],
@@ -56,6 +57,7 @@ async function teacherDash(section) {
 function teacherHome(ov) {
   const c = S.content;
   const counts = {
+    daily: (c.daily_lessons || []).length + ' حصة',
     voice: (c.voices || []).length + ' تسجيل',
     pdf: (c.pdfs || []).length + ' كتاب/ملزمة',
     vocab: (c.vocab || []).length + ' كلمة',
@@ -171,6 +173,25 @@ function teacherSection(key) {
   const themes = [...new Set((c.vocab || []).map(v => v.theme))];
 
   const bodies = {
+    daily: `
+      <div class="grid2">
+        <div class="field"><label>الصف الدراسي</label><select id="dlGrade">${GRADE_OPTS}</select></div>
+        <div class="field"><label>موعد الحصة الجاية (اختياري)</label><input id="dlNext" placeholder="مثال: الخميس الجاي الساعة 5"></div>
+      </div>
+      <div class="field"><label>عنوان الحصة</label><input id="dlTitle" placeholder="مثال: حصة اليوم — الدرس الثاني الوحدة الأولى"></div>
+      <div class="field"><label>المطلوب من الطلبة للحصة الجاية (اكتبي كل مهمة في سطر)</label><textarea id="dlTasks" rows="3" placeholder="حفظ الكلمات الجديدة\nحل واجب صفحة 14 و 15 في المذكرة\nمراجعة تصريف فعل avoir"></textarea></div>
+      <div class="field"><label>الكلمات المطلوب حفظها (كل كلمة في سطر: الكلمة بالفرنسي = معناها بالعربي)</label><textarea id="dlWords" rows="5" dir="auto" placeholder="le lycée = المدرسة الثانوية\nréviser = يراجع\nun devoir = واجب منزلي"></textarea></div>
+      ${accentRow('dlWords')}
+      <button class="btn primary" style="width:100%;justify-content:center;margin-top:12px" id="dlAdd">انشري مهام وكلمات الحصة للطلبة 📝</button>
+      <div class="msg" id="dlMsg"></div>
+      <div style="margin-top:18px">
+        ${(c.daily_lessons || []).map(d => `
+          <div class="vrow" style="margin-bottom:6px">
+            <span style="flex:1;font-size:.88rem"><b>${esc(d.title)}</b> ${gradeTag(d.grade)} · ${(d.words || []).length} كلمة</span>
+            <button class="del-btn" data-del="daily_lessons" data-id="${d.id}">مسح</button>
+          </div>`).join('')}
+      </div>`,
+
     voice: `
       <div class="rec-box">
         <button class="rec-btn" id="recBtn" type="button">🎙️</button>
@@ -278,7 +299,8 @@ function teacherSection(key) {
 
     manage: `
       <div class="tabs" id="mgrTabs">
-        <button class="tab on" data-mgr="voices">الريكوردات (${(c.voices || []).length})</button>
+        <button class="tab on" data-mgr="daily_lessons">مهام الحصة (${(c.daily_lessons || []).length})</button>
+        <button class="tab" data-mgr="voices">الريكوردات (${(c.voices || []).length})</button>
         <button class="tab" data-mgr="pdfs">الكتب والملازم (${(c.pdfs || []).length})</button>
         <button class="tab" data-mgr="announcements">الإعلانات (${(c.announcements || []).length})</button>
         <button class="tab" data-mgr="quizzes">الاختبارات (${(c.quizzes || []).length})</button>
@@ -331,6 +353,31 @@ function teacherSection(key) {
 
 function wireTeacherSection(key) {
   const refresh = () => teacherDash(key);
+
+  if (key === 'daily') {
+    $('#dlAdd').onclick = async () => {
+      const body = {
+        title: $('#dlTitle').value.trim(),
+        grade: $('#dlGrade').value,
+        next_date: $('#dlNext').value.trim(),
+        tasks: $('#dlTasks').value.trim(),
+        words: $('#dlWords').value.trim(),
+      };
+      if (!body.title || (!body.tasks && !body.words)) return tMsg('dlMsg', 'اكتبي عنوان الحصة والمهام أو الكلمات المطلوبة', 0);
+      try {
+        await api('teacher/daily', { method: 'POST', body });
+        S.content = await api('content');
+        toast('تم نشر مهام وكلمات الحصة ✅', true);
+        refresh();
+      } catch (e) { tMsg('dlMsg', e.message, 0); }
+    };
+    document.querySelectorAll('[data-del="daily_lessons"]').forEach(b => b.onclick = () => {
+      confirmModal('متأكدة من مسح مهام الحصة دي؟', async () => {
+        try { await api('teacher/del', { method: 'POST', body: { table: 'daily_lessons', id: +b.dataset.id } }); S.content = await api('content'); refresh(); toast('تم المسح ✅'); }
+        catch (e) { toast(e.message); }
+      });
+    });
+  }
 
   if (key === 'voice') {
     let mediaRec = null, chunks = [], recBlob = null, recSec = 0, timer = null;
@@ -543,8 +590,9 @@ function wireTeacherSection(key) {
 
   if (key === 'manage') {
     const mgrRender = kind => {
-      const tableMap = { voices: 'voice_notes', pdfs: 'pdfs', announcements: 'announcements', quizzes: 'quizzes', grammar: 'grammar', vocab: 'vocab', verbs: 'verbs' };
+      const tableMap = { daily_lessons: 'daily_lessons', voices: 'voice_notes', pdfs: 'pdfs', announcements: 'announcements', quizzes: 'quizzes', grammar: 'grammar', vocab: 'vocab', verbs: 'verbs' };
       const rows = {
+        daily_lessons: (S.content.daily_lessons || []).map(d => [`📝 ${esc(d.title)} ${gradeTag(d.grade)}`, d.id]),
         voices: (S.content.voices || []).map(v => [`🎙️ ${esc(v.title)} ${gradeTag(v.grade)}`, v.id]),
         pdfs: (S.content.pdfs || []).map(p => [`${p.kind === 'book' ? '📚' : '📄'} ${esc(p.title)} ${gradeTag(p.grade)}`, p.id]),
         announcements: (S.content.announcements || []).map(a => [`📣 ${esc(a.text.slice(0, 70))} ${gradeTag(a.grade)}`, a.id]),
@@ -568,7 +616,7 @@ function wireTeacherSection(key) {
       document.querySelectorAll('[data-mgr]').forEach(x => x.classList.toggle('on', x === b));
       mgrRender(b.dataset.mgr);
     });
-    mgrRender('voices');
+    mgrRender('daily_lessons');
   }
 
   if (key === 'students') {

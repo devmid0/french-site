@@ -120,6 +120,16 @@ CREATE TABLE IF NOT EXISTS announcements (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS daily_lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  grade TEXT DEFAULT 'all',
+  next_date TEXT DEFAULT '',
+  tasks TEXT DEFAULT '',
+  words TEXT DEFAULT '[]',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_vocab_theme ON vocab(theme);
 CREATE INDEX IF NOT EXISTS idx_vocab_grade ON vocab(grade);
 CREATE INDEX IF NOT EXISTS idx_students_email ON students(email);

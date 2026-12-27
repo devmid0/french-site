@@ -141,6 +141,15 @@ r = await call('POST', 'owner/teacher-password', { headers: oAuth, body: { next:
 check('owner reset teacher password', r.status === 200);
 r = await call('POST', 'teacher/login', { body: { password: 'madame2026' } });
 check('teacher login with reset password', r.status === 200);
+const tAuth2 = { authorization: 'Bearer ' + r.payload.token };
+
+r = await call('POST', 'teacher/daily', { headers: tAuth2, body: { title: 'حصة اليوم 1', grade: '3', next_date: 'الخميس', tasks: 'مراجعة الكلمات\nحل ص 10', words: 'bonjour = صباح الخير\nmerci = شكرًا' } });
+check('add daily lesson', r.status === 200 && r.payload.id > 0);
+const dlId = r.payload.id;
+r = await call('GET', 'content');
+check('daily lesson in content', r.payload.daily_lessons.length === 1 && r.payload.daily_lessons[0].words.length === 2);
+r = await call('POST', 'teacher/del', { headers: oAuth, body: { table: 'daily_lessons', id: dlId } });
+check('delete daily lesson', r.status === 200);
 
 console.log(fails ? `\n${fails} FAILURES` : '\nALL PASS');
 process.exit(fails ? 1 : 0);
