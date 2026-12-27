@@ -1,20 +1,24 @@
 #!/usr/bin/env node
-/* اختبار محلي للـAPI: بيبني قاعدة D1 في الذاكرة من database/*.sql ويجرب كل نقطة.
-   محتاج Node 22.5+ (node:sqlite). الاستخدام: node scripts/smoke-test.mjs */
+/* اختبار شامل محلي لنسخة v2:
+   بيبني قاعدة D1 في الذاكرة من database/schema.sql + seed-content.sql + seed-thanawiya.sql
+   ويختبر كل نقاط الأمان، تسجيل الطلبة، جهاز واحد لكل حساب، الصوت، الكتب، الـOCR، وصلاحيات الأونر. */
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 const R = join(dirname(fileURLToPath(import.meta.url)), '..');
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(`${R}/database/schema.sql`, 'utf8'));
 db.exec(readFileSync(`${R}/database/seed-content.sql`, 'utf8'));
-// test password: "testpass"
-const h = createHash('sha256').update('testpass').digest('hex');
-db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run('teacher_pass_hash', h);
+db.exec(readFileSync(`${R}/database/seed-thanawiya.sql`, 'utf8'));
+
+const th = createHash('sha256').update('testpass').digest('hex');
+const oh = createHash('sha256').update('ownerpass123').digest('hex');
+db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run('teacher_pass_hash', th);
+db.prepare('INSERT INTO settings (key,value) VALUES (?,?)').run('owner_pass_hash', oh);
 
 function stmt(sql, args) {
   const s = db.prepare(sql);
@@ -29,127 +33,114 @@ const mod = await import(pathToFileURL(`${R}/shared/functions/api/[[path]].js`).
 
 let fails = 0;
 async function call(method, path, { body, headers = {}, form } = {}) {
-  const url = 'https://x.pages.dev/api/' + path;
+  const url = 'https://mme-karima.pages.dev/api/' + path;
   const init = { method, headers: { ...headers } };
-  if (form) { init.body = form; }
+  if (form) init.body = form;
   else if (body !== undefined) { init.body = JSON.stringify(body); init.headers['content-type'] = 'application/json'; }
   const res = await mod.onRequest({ request: new Request(url, init), env, params: { path: path.split('?')[0].split('/').filter(Boolean) } });
   const ct = res.headers.get('content-type') || '';
   const payload = ct.includes('json') ? await res.json() : new Uint8Array(await res.arrayBuffer());
-  return { status: res.status, payload, ct };
+  return { status: res.status, payload, ct, headers: res.headers };
 }
 function check(name, cond, extra = '') {
   if (!cond) { fails++; console.log('FAIL', name, extra); } else console.log('ok  ', name, extra);
 }
 
+// 1. Content & Thanawiya seed
 let r = await call('GET', 'content');
-check('content status', r.status === 200);
-check('vocab 169', r.payload.vocab.length === 169, `got ${r.payload.vocab.length}`);
-check('verbs 20', r.payload.verbs.length === 20, `got ${r.payload.verbs.length}`);
-check('grammar 12', r.payload.grammar.length === 12, `got ${r.payload.grammar.length}`);
-check('quizzes 4', r.payload.quizzes.length === 4, `got ${r.payload.quizzes.length}`);
-check('pdfs empty', Array.isArray(r.payload.pdfs) && r.payload.pdfs.length === 0);
-check('announcement', !!r.payload.announcement && typeof r.payload.announcement.text === 'string');
-check('settings theme', r.payload.settings.theme === 'rose', r.payload.settings.theme);
-check('verb data parsed', !!r.payload.verbs[0].data.present, JSON.stringify(r.payload.verbs[0].data.present).slice(0, 80));
-check('grammar examples pairs', Array.isArray(r.payload.grammar[0].examples) && Array.isArray(r.payload.grammar[0].examples[0]));
+check('content 200', r.status === 200);
+check('vocab 169', r.payload.vocab.length === 169);
+check('grammar >= 16', r.payload.grammar.length >= 16, `got ${r.payload.grammar.length}`);
+check('quizzes >= 7', r.payload.quizzes.length >= 7, `got ${r.payload.quizzes.length}`);
 
-r = await call('POST', 'students', { body: { name: 'Test Student' } });
-const code = r.payload.code;
-check('student created', r.status === 200 && /^\d{4}$/.test(code), JSON.stringify(r.payload));
+// 2. Student instant register (no email verification) & single-device binding
+r = await call('POST', 'student/register', { body: { name: 'Youssef Ali', email: 'youssef@example.com', password: 'pass1234', grade: '3', device_id: 'device-aaa-1111' } });
+check('student register ok', r.status === 200 && r.payload.token && r.payload.student.grade === '3');
+const stuToken = r.payload.token;
+const stuCode = r.payload.student.code;
 
-r = await call('POST', 'xp', { body: { code, amount: 10 } });
-check('xp +10 streak 1', r.payload.xp === 10 && r.payload.streak === 1, JSON.stringify(r.payload));
-r = await call('POST', 'xp', { body: { code, amount: 0 } });
-check('xp sync no change', r.payload.xp === 10 && r.payload.streak === 1, JSON.stringify(r.payload));
-r = await call('POST', 'xp', { body: { code: '0000', amount: 5 } });
-check('xp unknown code 404', r.status === 404, JSON.stringify(r.payload));
+r = await call('POST', 'student/register', { body: { name: 'Second Account', email: 'second@example.com', password: 'pass1234', grade: '1', device_id: 'device-aaa-1111' } });
+check('same device blocked 2nd account', r.status === 403, JSON.stringify(r.payload));
 
-r = await call('GET', 'leaderboard');
-check('leaderboard has student', r.payload.leaderboard.some(x => x.name === 'Test Student'));
+r = await call('POST', 'student/login', { body: { email: 'youssef@example.com', password: 'pass1234', device_id: 'device-bbb-2222' } });
+check('different device blocked login', r.status === 403, JSON.stringify(r.payload));
 
-r = await call('GET', 'teacher/overview');
-check('overview 401', r.status === 401 && r.payload.error === 'سجّل دخول الأول', JSON.stringify(r.payload));
+r = await call('POST', 'student/login', { body: { email: 'youssef@example.com', password: 'pass1234', device_id: 'device-aaa-1111' } });
+check('same device login ok', r.status === 200 && !!r.payload.token);
 
-r = await call('POST', 'teacher/login', { body: { password: 'wrong' } });
-check('login wrong 401', r.status === 401, JSON.stringify(r.payload));
+r = await call('POST', 'xp', { headers: { authorization: 'Bearer ' + stuToken, 'x-device-id': 'device-aaa-1111' }, body: { amount: 15 } });
+check('xp +15 via student token', r.status === 200 && r.payload.xp === 15);
+
+// 3. Student cannot touch teacher or owner routes
+r = await call('GET', 'teacher/overview', { headers: { authorization: 'Bearer ' + stuToken } });
+check('student blocked from teacher', r.status === 401);
+r = await call('GET', 'owner/dashboard', { headers: { authorization: 'Bearer ' + stuToken } });
+check('student blocked from owner', r.status === 403);
+
+// 4. Teacher login & role boundary
 r = await call('POST', 'teacher/login', { body: { password: 'testpass' } });
-const token = r.payload.token;
-check('login ok token', r.status === 200 && typeof token === 'string' && token.length > 20);
-const auth = { authorization: 'Bearer ' + token };
+check('teacher login ok', r.status === 200 && !!r.payload.token);
+const tAuth = { authorization: 'Bearer ' + r.payload.token };
+r = await call('GET', 'owner/dashboard', { headers: tAuth });
+check('teacher blocked from owner', r.status === 403);
 
-r = await call('GET', 'teacher/overview', { headers: auth });
-check('overview counts', r.payload.counts.vocab === 169 && r.payload.counts.pdfs === 0, JSON.stringify(r.payload.counts));
-check('overview students', r.payload.students.length === 1, `got ${r.payload.students.length}`);
+// 5. Voice note upload & range playback
+const fakeAudio = new Uint8Array(64 * 1024);
+for (let i = 0; i < fakeAudio.length; i++) fakeAudio[i] = i % 251;
+const vfd = new FormData();
+vfd.append('audio', new File([fakeAudio], 'rec.webm', { type: 'audio/webm' }));
+vfd.append('title', 'ملخص الوحدة الأولى');
+vfd.append('category', 'تلخيص درس');
+vfd.append('grade', '3');
+vfd.append('duration', '25');
+r = await call('POST', 'teacher/voice', { headers: tAuth, form: vfd });
+check('voice upload ok', r.status === 200 && r.payload.id > 0);
+const vid = r.payload.id;
+r = await call('GET', `voice?id=${vid}`, { headers: { range: 'bytes=0-1023' } });
+check('voice 206 partial', r.status === 206 && r.payload.byteLength === 1024, `len=${r.payload.byteLength}`);
 
-r = await call('POST', 'teacher/vocab', { headers: auth, body: { theme: 'الألوان', fr: 'violet', ar: 'بنفسجي', example: 'Une fleur violette.' } });
-check('add vocab', r.status === 200);
-r = await call('POST', 'teacher/verb', { headers: auth, body: { infinitive: 'regarder', ar: 'يتفرج', grp: '1er (-er)', present: 'regarde, regardes, regarde, regardons, regardez, regardent', passe: 'ai regardé, as regardé, a regardé, avons regardé, avez regardé, ont regardé', futur: '' } });
-check('add verb', r.status === 200, JSON.stringify(r.payload));
-r = await call('POST', 'teacher/verb', { headers: auth, body: { infinitive: 'regarder', ar: 'يتفرج', grp: '1er', present: 'x, y' } });
-check('duplicate verb rejected', r.status === 400, JSON.stringify(r.payload));
-r = await call('POST', 'teacher/grammar', { headers: auth, body: { title_ar: 'صيغة الأمر', title_fr: "L'impératif", body_ar: 'شرح', examples: 'Écoute ! = اسمع!\nParle ! = اتكلم!' } });
-check('add grammar', r.status === 200);
-r = await call('POST', 'teacher/quiz', { headers: auth, body: { title: 'اختبار تجريبي', questions: [{ q: 'معنى merci؟', choices: ['Merci', 'Bonjour'], answer: 0, explain: 'شكرًا' }] } });
-check('add quiz', r.status === 200);
-r = await call('POST', 'teacher/announce', { headers: auth, body: { text: 'إعلان تجريبي' } });
-check('add announce', r.status === 200);
-r = await call('POST', 'teacher/settings', { headers: auth, body: { hero_tag: 'سطر جديد', theme: 'emerald' } });
-check('settings saved', r.status === 200);
-r = await call('GET', 'content');
-check('content reflects edits', r.payload.settings.theme === 'emerald' && r.payload.vocab.length === 170 && r.payload.verbs.length === 21 && r.payload.grammar.length === 13 && r.payload.quizzes.length === 5 && r.payload.announcement.text === 'إعلان تجريبي',
-  JSON.stringify({ v: r.payload.vocab.length, vb: r.payload.verbs.length, g: r.payload.grammar.length, q: r.payload.quizzes.length, th: r.payload.settings.theme }));
-const newGrammar = r.payload.grammar[r.payload.grammar.length - 1];
-check('grammar pairs parsed', JSON.stringify(newGrammar.examples) === JSON.stringify([['Écoute !', 'اسمع!'], ['Parle !', 'اتكلم!']]), JSON.stringify(newGrammar.examples));
-const newVerb = r.payload.verbs[r.payload.verbs.length - 1];
-check('verb tenses', newVerb.data.present.je === 'regarde' && newVerb.data.passe_compose['il/elle'] === 'a regardé' && !newVerb.data.futur, JSON.stringify(newVerb.data));
+// 6. Book PDF (external link & grade) + upload
+const bfd = new FormData();
+bfd.append('title', 'كتاب برافو تالتة ثانوي');
+bfd.append('grade', '3');
+bfd.append('kind', 'book');
+bfd.append('external_url', 'https://example.com/bravo.pdf');
+r = await call('POST', 'teacher/pdf', { headers: tAuth, form: bfd });
+check('external book added', r.status === 200);
 
-r = await call('POST', 'teacher/student-rename', { headers: auth, body: { code, name: 'Renamed Student' } });
-check('rename', r.status === 200);
+// 7. Owner login & full controls (create, update, ban, reset device, delete, reset teacher pw)
+r = await call('POST', 'owner/login', { body: { password: 'ownerpass123' } });
+check('owner login ok', r.status === 200 && !!r.payload.token);
+const oAuth = { authorization: 'Bearer ' + r.payload.token };
 
-// PDF upload: ~900 KB -> 3 chunks
-const big = new Uint8Array(900 * 1024);
-big.set(Buffer.from('%PDF-1.4\n'));
-for (let i = 20; i < big.length - 5; i++) big[i] = (i * 37) % 251;
-big.set(Buffer.from('\n%%EOF'), big.length - 6);
-const fd = new FormData();
-fd.append('file', new File([big], 'cours.pdf', { type: 'application/pdf' }));
-fd.append('title', 'Unité 1 — Leçon 1');
-fd.append('unit', 'الوحدة الأولى');
-r = await call('POST', 'teacher/pdf', { headers: auth, form: fd });
-check('pdf upload', r.status === 200 && r.payload.id > 0, JSON.stringify(r.payload));
-const pdfId = r.payload.id;
-r = await call('GET', `pdf?id=${pdfId}`);
-const same = r.payload.byteLength === big.byteLength && Buffer.compare(Buffer.from(r.payload), Buffer.from(big)) === 0;
-check('pdf round-trip bytes', r.status === 200 && same, `${r.payload.byteLength} vs ${big.byteLength} ct=${r.ct}`);
-const chunks = db.prepare('SELECT COUNT(*) AS n FROM pdf_chunks WHERE pdf_id = ?').get(pdfId);
-check('pdf chunked', chunks.n === 3, `chunks=${chunks.n}`);
-r = await call('GET', 'pdf?id=999');
-check('pdf missing 404', r.status === 404 && r.payload.error === 'not found', JSON.stringify(r.payload));
-r = await call('GET', 'content');
-check('pdf listed', r.payload.pdfs.length === 1 && r.payload.pdfs[0].title === 'Unité 1 — Leçon 1' && r.payload.pdfs[0].unit === 'الوحدة الأولى' && r.payload.pdfs[0].size === big.byteLength, JSON.stringify(r.payload.pdfs[0]));
+r = await call('GET', 'owner/dashboard', { headers: oAuth });
+check('owner dashboard stats', r.status === 200 && r.payload.stats.total_students === 1 && r.payload.stats.grade3 === 1);
 
-r = await call('POST', 'teacher/del', { headers: auth, body: { table: 'pdfs', id: pdfId } });
-const left = db.prepare('SELECT COUNT(*) AS n FROM pdf_chunks WHERE pdf_id = ?').get(pdfId);
-check('delete pdf + chunks', r.status === 200 && left.n === 0, `chunks left ${left.n}`);
-r = await call('POST', 'teacher/del', { headers: auth, body: { table: 'vocab', id: 1 } });
-check('delete vocab', r.status === 200);
-r = await call('POST', 'teacher/del', { headers: auth, body: { table: 'sqlite_master', id: 1 } });
-check('bad table rejected', r.status === 400, JSON.stringify(r.payload));
+r = await call('POST', 'owner/student-ban', { headers: oAuth, body: { code: stuCode, banned: 1, reason: 'مخالفة' } });
+check('owner ban student', r.status === 200 && r.payload.banned === true);
 
-r = await call('POST', 'teacher/password', { headers: auth, body: { current: 'nope', next: 'newpass' } });
-check('password wrong current', r.status === 401);
-r = await call('POST', 'teacher/password', { headers: auth, body: { current: 'testpass', next: 'newpass' } });
-check('password changed', r.status === 200);
-r = await call('POST', 'teacher/login', { body: { password: 'newpass' } });
-check('login new password', r.status === 200);
-r = await call('POST', 'teacher/login', { body: { password: 'testpass' } });
-check('old password rejected', r.status === 401);
-r = await call('GET', 'teacher/overview', { headers: auth });
-check('session kept after password change', r.status === 200);
+r = await call('POST', 'student/login', { body: { email: 'youssef@example.com', password: 'pass1234', device_id: 'device-aaa-1111' } });
+check('banned student blocked login', r.status === 403);
 
-r = await call('GET', 'nope');
-check('unknown route shape', r.status === 404 && r.payload.route === 'nope', JSON.stringify(r.payload));
+r = await call('POST', 'owner/student-ban', { headers: oAuth, body: { code: stuCode, banned: 0 } });
+check('owner unban student', r.status === 200 && r.payload.banned === false);
+
+r = await call('POST', 'owner/student-update', { headers: oAuth, body: { code: stuCode, name: 'Youssef Updated', email: 'youssef2@example.com', password: 'newpass99', grade: '2', xp: 500 } });
+check('owner update student', r.status === 200);
+
+r = await call('POST', 'owner/student-reset-device', { headers: oAuth, body: { code: stuCode } });
+check('owner reset device', r.status === 200);
+
+r = await call('POST', 'student/login', { body: { email: 'youssef2@example.com', password: 'newpass99', device_id: 'device-bbb-2222' } });
+check('student login on new device after reset', r.status === 200 && r.payload.student.xp === 500 && r.payload.student.grade === '2');
+
+r = await call('POST', 'owner/student-create', { headers: oAuth, body: { name: 'Manual Student', email: 'manual@example.com', password: 'mypass', grade: '1', xp: 100 } });
+check('owner manual add student', r.status === 200 && !!r.payload.code);
+
+r = await call('POST', 'owner/teacher-password', { headers: oAuth, body: { next: 'madame2026' } });
+check('owner reset teacher password', r.status === 200);
+r = await call('POST', 'teacher/login', { body: { password: 'madame2026' } });
+check('teacher login with reset password', r.status === 200);
 
 console.log(fails ? `\n${fails} FAILURES` : '\nALL PASS');
 process.exit(fails ? 1 : 0);

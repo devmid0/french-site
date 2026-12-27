@@ -1,35 +1,98 @@
 /* ==========================================================================
-   Mme Karima — API for both Pages projects (students + staff)
-   Cloudflare Pages Function, mounted at /api/* by the catch-all route file
-   functions/api/[[path]].js. Talks to the D1 database bound as env.DB.
-   Endpoints used by the front end:
-     GET  content, leaderboard, pdf?id=N
-     POST students, xp
-     POST teacher/login, teacher/overview, teacher/settings, teacher/password,
-          teacher/announce, teacher/vocab, teacher/verb, teacher/grammar,
-          teacher/quiz, teacher/pdf, teacher/student-rename, teacher/del
+   Mme Karima v2 — Unified Cloudflare Pages Function API (/api/*)
+   Supports: Student Platform (site/), Teacher Dashboard (staff/), Owner Admin (owner/),
+   plus GitHub Pages cross-origin clients via allowlisted CORS.
    ========================================================================== */
 
-const CHUNK = 400 * 1024;              // bytes per pdf_chunks row (D1 row limit is 1 MB)
-const MAX_PDF = 25 * 1024 * 1024;      // refuse uploads above 25 MB
+const CHUNK = 400 * 1024;               // 400 KB per D1 blob chunk (D1 row max 1 MB)
+const MAX_PDF = 25 * 1024 * 1024;       // 25 MB max PDF
+const MAX_VOICE = 10 * 1024 * 1024;     // 10 MB max voice note
 const SESSION_TTL_DAYS = 30;
+const MAX_LOGIN_FAILS = 6;
+const LOCK_MINUTES = 5;
 
-const json = (data, status = 200) =>
+const ALLOWED_ORIGINS = new Set([
+  'https://mme-karima.pages.dev',
+  'https://mme-karima-staff.pages.dev',
+  'https://mme-karima-owner.pages.dev',
+  'https://mme-karima-owner.devmido2020.workers.dev',
+  'https://devmid0.github.io',
+]);
+
+function corsHeaders(request) {
+  const origin = request ? (request.headers.get('origin') || '') : '';
+  const allow = !origin
+    ? '*'
+    : (ALLOWED_ORIGINS.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) || /^https:\/\/[a-z0-9-]+\.mme-karima(-staff|-owner)?\.pages\.dev$/.test(origin))
+      ? origin
+      : 'https://mme-karima.pages.dev';
+  return {
+    'access-control-allow-origin': allow,
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'Content-Type, Authorization, X-Device-Id',
+    'access-control-max-age': '86400',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+  };
+}
+
+const json = (data, status = 200, request = null) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...corsHeaders(request),
+    },
   });
 
 async function readJson(request) {
   try { return (await request.json()) || {}; } catch { return {}; }
 }
 
+const toHex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+
 async function sha256(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  return toHex(buf);
+}
+
+async function hashPassword(password) {
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const salt = toHex(saltBytes);
+  const key = await crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: new TextEncoder().encode(salt), iterations: 60000, hash: 'SHA-256' },
+    key, 256
+  );
+  return `pbkdf2$${salt}$${toHex(bits)}`;
+}
+
+async function verifyPassword(password, storedHash) {
+  if (!password || !storedHash) return false;
+  if (storedHash.startsWith('pbkdf2$')) {
+    const [, salt, expected] = storedHash.split('$');
+    if (!salt || !expected) return false;
+    const key = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: new TextEncoder().encode(salt), iterations: 60000, hash: 'SHA-256' },
+      key, 256
+    );
+    return toHex(bits) === expected;
+  }
+  // Legacy plain SHA-256 compatibility
+  return (await sha256(password)) === storedHash;
 }
 
 const dayString = (d = new Date()) => d.toISOString().slice(0, 10);
+const normGrade = g => (['1', '2', '3', 'all'].includes(String(g)) ? String(g) : 'all');
+const normEmail = e => String(e || '').trim().toLowerCase().slice(0, 120);
+const validEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 async function getSetting(env, key) {
   const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first();
@@ -42,13 +105,67 @@ async function setSetting(env, key, value) {
   ).bind(key, value).run();
 }
 
-/* Returns the session token when the request carries a valid one. */
+function makeToken() {
+  const b = new Uint8Array(32);
+  crypto.getRandomValues(b);
+  return toHex(b);
+}
+
+async function createSession(env, role, subjectId = '', deviceId = '') {
+  const token = makeToken();
+  await env.DB.prepare(
+    'INSERT INTO sessions (token, role, subject_id, device_id) VALUES (?, ?, ?, ?)'
+  ).bind(token, role, subjectId, deviceId).run();
+  await env.DB.prepare(
+    "DELETE FROM sessions WHERE created_at < datetime('now', ?)"
+  ).bind('-' + SESSION_TTL_DAYS + ' days').run();
+  return token;
+}
+
 async function currentSession(env, request) {
   const header = request.headers.get('authorization') || '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   if (!token) return null;
-  const row = await env.DB.prepare('SELECT token FROM sessions WHERE token = ?').bind(token).first();
-  return row ? token : null;
+  const row = await env.DB.prepare(
+    'SELECT token, role, subject_id, device_id FROM sessions WHERE token = ?'
+  ).bind(token).first();
+  if (!row) return null;
+  return {
+    token: row.token,
+    role: row.role || 'teacher',
+    subject_id: row.subject_id || '',
+    device_id: row.device_id || '',
+  };
+}
+
+function clientIp(request, scope) {
+  const ip = request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || 'local';
+  return `${scope}:${ip.split(',')[0].trim()}`;
+}
+
+async function checkRateLimit(env, key) {
+  try {
+    const row = await env.DB.prepare('SELECT fails, locked_until FROM login_attempts WHERE ip = ?').bind(key).first();
+    if (row && row.locked_until && new Date(row.locked_until).getTime() > Date.now()) {
+      return Math.ceil((new Date(row.locked_until).getTime() - Date.now()) / 60000);
+    }
+  } catch { /* table optional in older local runs */ }
+  return 0;
+}
+
+async function recordLoginResult(env, key, ok) {
+  try {
+    if (ok) {
+      await env.DB.prepare('DELETE FROM login_attempts WHERE ip = ?').bind(key).run();
+      return;
+    }
+    const row = await env.DB.prepare('SELECT fails FROM login_attempts WHERE ip = ?').bind(key).first();
+    const fails = (row ? Number(row.fails) : 0) + 1;
+    const locked = fails >= MAX_LOGIN_FAILS ? new Date(Date.now() + LOCK_MINUTES * 60000).toISOString() : '';
+    await env.DB.prepare(
+      'INSERT INTO login_attempts (ip, fails, locked_until) VALUES (?, ?, ?) ON CONFLICT(ip) DO UPDATE SET fails = excluded.fails, locked_until = excluded.locked_until'
+    ).bind(key, fails, locked).run();
+  } catch { /* ignore */ }
 }
 
 function parseJsonColumn(raw, fallback) {
@@ -57,16 +174,17 @@ function parseJsonColumn(raw, fallback) {
   try { return JSON.parse(raw); } catch { return fallback; }
 }
 
-/* ---------- content (what the student app renders) ---------- */
+/* ---------- content (public platform data) ---------- */
 async function buildContent(env) {
-  const [settingsRows, vocab, verbs, grammar, quizzes, pdfs, ann] = await Promise.all([
+  const [settingsRows, vocab, verbs, grammar, quizzes, pdfs, voices, anns] = await Promise.all([
     env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('hero_tag','theme')").all(),
-    env.DB.prepare('SELECT id, theme, fr, ar, example, example_ar FROM vocab ORDER BY theme, id').all(),
-    env.DB.prepare('SELECT id, infinitive, ar, grp, data FROM verbs ORDER BY id').all(),
-    env.DB.prepare('SELECT id, ord, title_ar, title_fr, body_ar, examples FROM grammar ORDER BY ord, id').all(),
-    env.DB.prepare('SELECT id, title, questions FROM quizzes ORDER BY id').all(),
-    env.DB.prepare('SELECT id, title, unit, size, created_at FROM pdfs ORDER BY id').all(),
-    env.DB.prepare('SELECT text, created_at FROM announcements ORDER BY id DESC LIMIT 1').first(),
+    env.DB.prepare('SELECT id, theme, grade, pos, fr, ar, example, example_ar FROM vocab ORDER BY theme, id').all(),
+    env.DB.prepare('SELECT id, infinitive, ar, grp, grade, data FROM verbs ORDER BY id').all(),
+    env.DB.prepare('SELECT id, ord, grade, title_ar, title_fr, body_ar, examples FROM grammar ORDER BY ord, id').all(),
+    env.DB.prepare('SELECT id, title, grade, questions FROM quizzes ORDER BY id').all(),
+    env.DB.prepare('SELECT id, title, unit, grade, kind, external_url, size, created_at FROM pdfs ORDER BY id DESC').all(),
+    env.DB.prepare('SELECT id, title, category, grade, duration, mime, size, created_at FROM voice_notes ORDER BY id DESC').all(),
+    env.DB.prepare('SELECT id, text, grade, pinned, created_at FROM announcements ORDER BY pinned DESC, id DESC LIMIT 12').all(),
   ]);
 
   const settings = { hero_tag: '', theme: 'night' };
@@ -75,27 +193,39 @@ async function buildContent(env) {
   }
   if (!settings.theme) settings.theme = 'night';
 
+  const annList = (anns.results || []).map(a => ({
+    id: a.id, text: a.text, grade: a.grade || 'all', pinned: !!a.pinned, created_at: a.created_at,
+  }));
+
   return {
     settings,
     vocab: (vocab.results || []).map(v => ({
-      id: v.id, theme: v.theme, fr: v.fr, ar: v.ar,
-      example: v.example || '', example_ar: v.example_ar || '',
+      id: v.id, theme: v.theme, grade: v.grade || 'all', pos: v.pos || '',
+      fr: v.fr, ar: v.ar, example: v.example || '', example_ar: v.example_ar || '',
     })),
     verbs: (verbs.results || []).map(v => ({
-      id: v.id, infinitive: v.infinitive, ar: v.ar, grp: v.grp || '',
+      id: v.id, infinitive: v.infinitive, ar: v.ar, grp: v.grp || '', grade: v.grade || 'all',
       data: parseJsonColumn(v.data, {}),
     })),
     grammar: (grammar.results || []).map(g => ({
-      id: g.id, ord: g.ord || 0, title_ar: g.title_ar, title_fr: g.title_fr || '',
-      body_ar: g.body_ar, examples: parseJsonColumn(g.examples, []),
+      id: g.id, ord: g.ord || 0, grade: g.grade || 'all', title_ar: g.title_ar,
+      title_fr: g.title_fr || '', body_ar: g.body_ar, examples: parseJsonColumn(g.examples, []),
     })),
     quizzes: (quizzes.results || []).map(q => ({
-      id: q.id, title: q.title, questions: parseJsonColumn(q.questions, []),
+      id: q.id, title: q.title, grade: q.grade || 'all', questions: parseJsonColumn(q.questions, []),
     })),
     pdfs: (pdfs.results || []).map(p => ({
-      id: p.id, title: p.title, unit: p.unit || '', size: p.size || 0, created_at: p.created_at,
+      id: p.id, title: p.title, unit: p.unit || '', grade: p.grade || 'all',
+      kind: p.kind || 'lesson', external_url: p.external_url || '',
+      size: p.size || 0, created_at: p.created_at,
     })),
-    announcement: ann ? { text: ann.text, created_at: ann.created_at } : null,
+    voices: (voices.results || []).map(vc => ({
+      id: vc.id, title: vc.title, category: vc.category || 'تلخيص',
+      grade: vc.grade || 'all', duration: vc.duration || 0,
+      mime: vc.mime || 'audio/webm', size: vc.size || 0, created_at: vc.created_at,
+    })),
+    announcements: annList,
+    announcement: annList.length ? { text: annList[0].text, created_at: annList[0].created_at, grade: annList[0].grade } : null,
   };
 }
 
@@ -120,7 +250,6 @@ function verbData(present, passe, futur) {
   return data;
 }
 
-/* "Écoute ! = اسمع!" one pair per line */
 function examplePairs(raw) {
   return String(raw || '')
     .split('\n')
@@ -132,80 +261,250 @@ function examplePairs(raw) {
     });
 }
 
+async function generateStudentCode(env) {
+  for (let i = 0; i < 60; i++) {
+    const code = String(Math.floor(10000 + Math.random() * 90000));
+    const taken = await env.DB.prepare('SELECT 1 AS x FROM students WHERE code = ?').bind(code).first();
+    if (!taken) return code;
+  }
+  return String(Date.now()).slice(-6);
+}
+
+/* ---------- byte stream assembly (PDF + Voice) ---------- */
+async function assembleChunks(env, table, idCol, idVal) {
+  const parts = await env.DB.prepare(
+    `SELECT data FROM ${table} WHERE ${idCol} = ? ORDER BY seq ASC`
+  ).bind(idVal).all();
+  const list = parts.results || [];
+  let total = 0;
+  for (const r of list) {
+    const b = r.data instanceof ArrayBuffer ? new Uint8Array(r.data) : r.data;
+    total += b ? b.byteLength : 0;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const r of list) {
+    const b = r.data instanceof ArrayBuffer ? new Uint8Array(r.data) : r.data;
+    if (!b) continue;
+    out.set(b, offset);
+    offset += b.byteLength;
+  }
+  return out;
+}
+
 /* ---------- handler ---------- */
 export async function onRequest({ request, env, params }) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders(request) });
+  }
+
   const url = new URL(request.url);
   const segs = (params && params.path ? params.path : []).filter(Boolean);
   const route = segs.join('/');
   const method = request.method;
 
   try {
-    /* ------- public ------- */
+    /* ------- public content & media ------- */
     if (method === 'GET' && route === 'content') {
-      return json(await buildContent(env));
+      return json(await buildContent(env), 200, request);
     }
 
     if (method === 'GET' && route === 'leaderboard') {
-      const rows = await env.DB.prepare(
-        'SELECT name, xp, streak FROM students ORDER BY xp DESC, name ASC LIMIT 20'
-      ).all();
-      return json({ leaderboard: rows.results || [] });
+      const grade = url.searchParams.get('grade');
+      const rows = grade && ['1', '2', '3'].includes(grade)
+        ? await env.DB.prepare(
+            'SELECT name, grade, xp, streak FROM students WHERE COALESCE(banned, 0) = 0 AND grade = ? ORDER BY xp DESC, name ASC LIMIT 25'
+          ).bind(grade).all()
+        : await env.DB.prepare(
+            'SELECT name, grade, xp, streak FROM students WHERE COALESCE(banned, 0) = 0 ORDER BY xp DESC, name ASC LIMIT 25'
+          ).all();
+      return json({ leaderboard: rows.results || [] }, 200, request);
     }
 
     if (method === 'GET' && route === 'pdf') {
       const id = Number(url.searchParams.get('id'));
-      const row = await env.DB.prepare('SELECT id, title FROM pdfs WHERE id = ?').bind(id).first();
-      if (!row) return json({ error: 'not found' }, 404);
-      const parts = await env.DB.prepare(
-        'SELECT data FROM pdf_chunks WHERE pdf_id = ? ORDER BY seq ASC'
-      ).bind(id).all();
-      const list = parts.results || [];
-      let total = 0;
-      for (const r of list) {
-        const b = r.data instanceof ArrayBuffer ? new Uint8Array(r.data) : r.data;
-        total += b ? b.byteLength : 0;
-      }
-      const out = new Uint8Array(total);
-      let offset = 0;
-      for (const r of list) {
-        const b = r.data instanceof ArrayBuffer ? new Uint8Array(r.data) : r.data;
-        if (!b) continue;
-        out.set(b, offset);
-        offset += b.byteLength;
-      }
+      const row = await env.DB.prepare('SELECT id, title, external_url FROM pdfs WHERE id = ?').bind(id).first();
+      if (!row) return json({ error: 'not found' }, 404, request);
+      if (row.external_url) return Response.redirect(row.external_url, 302);
+      const out = await assembleChunks(env, 'pdf_chunks', 'pdf_id', id);
       return new Response(out, {
         headers: {
           'content-type': 'application/pdf',
           'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(row.title || 'cours')}.pdf`,
           'cache-control': 'private, max-age=600',
+          ...corsHeaders(request),
         },
       });
     }
 
+    if (method === 'GET' && route === 'voice') {
+      const id = Number(url.searchParams.get('id'));
+      const row = await env.DB.prepare('SELECT id, title, mime FROM voice_notes WHERE id = ?').bind(id).first();
+      if (!row) return json({ error: 'not found' }, 404, request);
+      const out = await assembleChunks(env, 'voice_chunks', 'voice_id', id);
+      const total = out.byteLength;
+      const mime = row.mime || 'audio/webm';
+      const range = request.headers.get('range');
+      if (range) {
+        const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+        if (m) {
+          const start = m[1] ? Math.min(Number(m[1]), total - 1) : 0;
+          const end = m[2] ? Math.min(Number(m[2]), total - 1) : total - 1;
+          const slice = out.subarray(start, end + 1);
+          return new Response(slice, {
+            status: 206,
+            headers: {
+              'content-type': mime,
+              'accept-ranges': 'bytes',
+              'content-range': `bytes ${start}-${end}/${total}`,
+              'content-length': String(slice.byteLength),
+              'cache-control': 'private, max-age=600',
+              ...corsHeaders(request),
+            },
+          });
+        }
+      }
+      return new Response(out, {
+        headers: {
+          'content-type': mime,
+          'accept-ranges': 'bytes',
+          'content-length': String(total),
+          'cache-control': 'private, max-age=600',
+          ...corsHeaders(request),
+        },
+      });
+    }
+
+    /* ------- student auth (no email verification, 1 mobile = 1 account) ------- */
+    if (method === 'POST' && route === 'student/register') {
+      const body = await readJson(request);
+      const name = String(body.name || '').trim().slice(0, 50);
+      const email = normEmail(body.email);
+      const password = String(body.password || '');
+      const grade = ['1', '2', '3'].includes(String(body.grade)) ? String(body.grade) : '';
+      const deviceId = String(body.device_id || '').trim().slice(0, 80);
+
+      if (name.length < 2) return json({ error: 'اكتب اسمك ثنائي على الأقل' }, 400, request);
+      if (!validEmail(email)) return json({ error: 'اكتب بريد إلكتروني صحيح' }, 400, request);
+      if (password.length < 4) return json({ error: 'كلمة السر قصيرة (4 حروف أو أرقام على الأقل)' }, 400, request);
+      if (!grade) return json({ error: 'اختار الصف الدراسي (أولى أو تانية أو تالتة ثانوي)' }, 400, request);
+      if (!deviceId || deviceId.length < 8) return json({ error: 'تعذّر التحقق من الجهاز — حدّث الصفحة وجرب تاني' }, 400, request);
+
+      const emailTaken = await env.DB.prepare('SELECT code FROM students WHERE LOWER(email) = ?').bind(email).first();
+      if (emailTaken) return json({ error: 'الإيميل ده مسجل بالفعل — ادخل من "تسجيل الدخول"' }, 409, request);
+
+      const deviceTaken = await env.DB.prepare(
+        'SELECT name, banned FROM students WHERE device_id = ?'
+      ).bind(deviceId).first();
+      if (deviceTaken) {
+        if (deviceTaken.banned) return json({ error: 'الجهاز ده محظور من المنصة' }, 403, request);
+        return json({ error: `الموبايل ده مربوط بالفعل بحساب (${deviceTaken.name}). مسموح بحساب واحد بس لكل موبايل.` }, 403, request);
+      }
+
+      const code = await generateStudentCode(env);
+      const passHash = await hashPassword(password);
+      await env.DB.prepare(
+        'INSERT INTO students (code, name, email, pass_hash, grade, device_id, banned, xp, streak, last_active) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?)'
+      ).bind(code, name, email, passHash, grade, deviceId, dayString()).run();
+
+      const token = await createSession(env, 'student', code, deviceId);
+      return json({ token, student: { code, name, email, grade, xp: 0, streak: 0 } }, 200, request);
+    }
+
+    if (method === 'POST' && route === 'student/login') {
+      const rlKey = clientIp(request, 'stu');
+      const waitMin = await checkRateLimit(env, rlKey);
+      if (waitMin) return json({ error: `محاولات كتير غلط — استنى ${waitMin} دقيقة` }, 429, request);
+
+      const body = await readJson(request);
+      const email = normEmail(body.email);
+      const password = String(body.password || '');
+      const deviceId = String(body.device_id || '').trim().slice(0, 80);
+
+      if (!email || !password) return json({ error: 'اكتب الإيميل وكلمة السر' }, 400, request);
+      if (!deviceId || deviceId.length < 8) return json({ error: 'تعذّر التحقق من الجهاز' }, 400, request);
+
+      const stu = await env.DB.prepare(
+        'SELECT code, name, email, pass_hash, grade, device_id, banned, ban_reason, xp, streak FROM students WHERE LOWER(email) = ?'
+      ).bind(email).first();
+
+      if (!stu || !(await verifyPassword(password, stu.pass_hash))) {
+        await recordLoginResult(env, rlKey, false);
+        return json({ error: 'الإيميل أو كلمة السر غلط' }, 401, request);
+      }
+      await recordLoginResult(env, rlKey, true);
+
+      if (stu.banned) {
+        return json({ error: 'تم حظر حسابك من الإدارة' + (stu.ban_reason ? `: ${stu.ban_reason}` : '') }, 403, request);
+      }
+
+      if (stu.device_id && stu.device_id !== deviceId) {
+        return json({ error: 'الحساب ده مربوط بموبايل تاني. لو غيرت موبايلك تواصل مع الإدارة لفك الربط.' }, 403, request);
+      }
+
+      if (!stu.device_id) {
+        const other = await env.DB.prepare('SELECT code FROM students WHERE device_id = ? AND code <> ?').bind(deviceId, stu.code).first();
+        if (other) return json({ error: 'الموبايل ده مربوط بحساب تاني بالفعل.' }, 403, request);
+        await env.DB.prepare('UPDATE students SET device_id = ? WHERE code = ?').bind(deviceId, stu.code).run();
+      }
+
+      const token = await createSession(env, 'student', stu.code, deviceId);
+      return json({
+        token,
+        student: {
+          code: stu.code, name: stu.name, email: stu.email, grade: stu.grade || '3',
+          xp: Number(stu.xp) || 0, streak: Number(stu.streak) || 0,
+        },
+      }, 200, request);
+    }
+
+    if (method === 'GET' && route === 'student/me') {
+      const session = await currentSession(env, request);
+      if (!session || session.role !== 'student') return json({ error: 'سجل دخول الأول' }, 401, request);
+      const stu = await env.DB.prepare(
+        'SELECT code, name, email, grade, device_id, banned, ban_reason, xp, streak FROM students WHERE code = ?'
+      ).bind(session.subject_id).first();
+      if (!stu) return json({ error: 'الحساب مش موجود' }, 404, request);
+      if (stu.banned) return json({ error: 'تم حظر حسابك' + (stu.ban_reason ? `: ${stu.ban_reason}` : '') }, 403, request);
+      const reqDev = request.headers.get('x-device-id') || '';
+      if (stu.device_id && reqDev && stu.device_id !== reqDev) {
+        return json({ error: 'تم فتح الحساب من جهاز غير مصرح' }, 403, request);
+      }
+      return json({
+        student: {
+          code: stu.code, name: stu.name, email: stu.email || '',
+          grade: stu.grade || '3', xp: Number(stu.xp) || 0, streak: Number(stu.streak) || 0,
+        },
+      }, 200, request);
+    }
+
+    /* Legacy quick-name endpoint kept for smoke-test compatibility */
     if (method === 'POST' && route === 'students') {
       const body = await readJson(request);
       const name = String(body.name || '').trim().slice(0, 40);
-      if (!name) return json({ error: 'اكتب اسمك الأول' }, 400);
-      let code = '';
-      for (let i = 0; i < 40; i++) {
-        code = String(Math.floor(1000 + Math.random() * 9000));
-        const taken = await env.DB.prepare('SELECT 1 AS x FROM students WHERE code = ?').bind(code).first();
-        if (!taken) break;
-      }
+      if (!name) return json({ error: 'اكتب اسمك الأول' }, 400, request);
+      const code = await generateStudentCode(env);
+      const grade = ['1', '2', '3'].includes(String(body.grade)) ? String(body.grade) : '3';
       await env.DB.prepare(
-        'INSERT INTO students (code, name, xp, streak, last_active) VALUES (?, ?, 0, 0, ?)'
-      ).bind(code, name, dayString()).run();
-      return json({ code, name, xp: 0, streak: 0 });
+        'INSERT INTO students (code, name, grade, xp, streak, last_active) VALUES (?, ?, ?, 0, 0, ?)'
+      ).bind(code, name, grade, dayString()).run();
+      return json({ code, name, grade, xp: 0, streak: 0 }, 200, request);
     }
 
     if (method === 'POST' && route === 'xp') {
       const body = await readJson(request);
-      const code = String(body.code || '').trim();
+      const session = await currentSession(env, request);
+      const code = session && session.role === 'student' ? session.subject_id : String(body.code || '').trim();
       const amount = Math.max(0, Math.min(1000, Math.floor(Number(body.amount) || 0)));
       const row = await env.DB.prepare(
-        'SELECT code, xp, streak, last_active FROM students WHERE code = ?'
+        'SELECT code, xp, streak, last_active, banned, device_id FROM students WHERE code = ?'
       ).bind(code).first();
-      if (!row) return json({ error: 'الكود ده مش موجود' }, 404);
+      if (!row) return json({ error: 'الكود ده مش موجود' }, 404, request);
+      if (row.banned) return json({ error: 'الحساب محظور' }, 403, request);
+      const reqDev = request.headers.get('x-device-id') || String(body.device_id || '');
+      if (row.device_id && reqDev && row.device_id !== reqDev) {
+        return json({ error: 'جهاز غير مصرح لهذا الحساب' }, 403, request);
+      }
 
       let xp = Number(row.xp) || 0;
       let streak = Number(row.streak) || 0;
@@ -215,56 +514,60 @@ export async function onRequest({ request, env, params }) {
 
       if (amount > 0) {
         xp += amount;
-        if (last === today) {
-          /* same day: keep the streak, but a first day of work counts as 1 */
-          if (!streak) streak = 1;
-        } else if (last === yesterday) {
-          streak += 1;
-        } else {
-          streak = 1;
-        }
+        if (last === today) { if (!streak) streak = 1; }
+        else if (last === yesterday) { streak += 1; }
+        else { streak = 1; }
         last = today;
       }
       await env.DB.prepare(
         'UPDATE students SET xp = ?, streak = ?, last_active = ? WHERE code = ?'
       ).bind(xp, streak, last, code).run();
-      return json({ xp, streak });
+      return json({ xp, streak }, 200, request);
     }
 
-    /* ------- teacher ------- */
+    /* ------- teacher (Mme Karima) & owner shared content endpoints ------- */
     if (route.startsWith('teacher/')) {
       const action = route.slice('teacher/'.length);
 
       if (action === 'login' && method === 'POST') {
+        const rlKey = clientIp(request, 'tch');
+        const waitMin = await checkRateLimit(env, rlKey);
+        if (waitMin) return json({ error: `محاولات كتير غلط — استني ${waitMin} دقيقة` }, 429, request);
+
         const body = await readJson(request);
         const password = String(body.password || '');
         const hash = await getSetting(env, 'teacher_pass_hash');
-        if (!hash) return json({ error: 'مفيش كلمة سر متظبطة على السيرفر — ظبطي teacher_pass_hash الأول' }, 500);
-        if (!password || (await sha256(password)) !== hash) return json({ error: 'كلمة السر غلط' }, 401);
-        const token = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '').slice(0, 8);
-        await env.DB.prepare('INSERT INTO sessions (token) VALUES (?)').bind(token).run();
-        await env.DB.prepare(
-          "DELETE FROM sessions WHERE created_at < datetime('now', ?)"
-        ).bind('-' + SESSION_TTL_DAYS + ' days').run();
-        return json({ token });
+        if (!hash) return json({ error: 'مفيش كلمة سر متظبطة على السيرفر — ظبطي teacher_pass_hash الأول' }, 500, request);
+        if (!(await verifyPassword(password, hash))) {
+          await recordLoginResult(env, rlKey, false);
+          return json({ error: 'كلمة السر غلط' }, 401, request);
+        }
+        await recordLoginResult(env, rlKey, true);
+        const token = await createSession(env, 'teacher', 'teacher', '');
+        return json({ token, role: 'teacher' }, 200, request);
       }
 
       const session = await currentSession(env, request);
-      if (!session) return json({ error: 'سجّل دخول الأول' }, 401);
+      if (!session || (session.role !== 'teacher' && session.role !== 'owner')) {
+        return json({ error: 'سجّل دخول الأول' }, 401, request);
+      }
 
       if (method === 'GET' && action === 'overview') {
         const students = await env.DB.prepare(
-          'SELECT code, name, xp, streak, last_active, created_at FROM students ORDER BY xp DESC, name ASC'
+          'SELECT code, name, email, grade, xp, streak, banned, last_active, created_at FROM students ORDER BY xp DESC, name ASC'
         ).all();
         const counts = await env.DB.prepare(
           `SELECT (SELECT COUNT(*) FROM vocab) AS vocab,
                   (SELECT COUNT(*) FROM verbs) AS verbs,
                   (SELECT COUNT(*) FROM quizzes) AS quizzes,
-                  (SELECT COUNT(*) FROM pdfs) AS pdfs`
+                  (SELECT COUNT(*) FROM pdfs) AS pdfs,
+                  (SELECT COUNT(*) FROM voice_notes) AS voices,
+                  (SELECT COUNT(*) FROM grammar) AS grammar`
         ).first();
         return json({
           students: (students.results || []).map(s => ({
-            code: s.code, name: s.name, xp: s.xp || 0, streak: s.streak || 0,
+            code: s.code, name: s.name, email: s.email || '', grade: s.grade || '3',
+            xp: s.xp || 0, streak: s.streak || 0, banned: !!s.banned,
             last_active: s.last_active || null, created_at: s.created_at || null,
           })),
           counts: {
@@ -272,8 +575,10 @@ export async function onRequest({ request, env, params }) {
             verbs: counts ? counts.verbs : 0,
             quizzes: counts ? counts.quizzes : 0,
             pdfs: counts ? counts.pdfs : 0,
+            voices: counts ? counts.voices : 0,
+            grammar: counts ? counts.grammar : 0,
           },
-        });
+        }, 200, request);
       }
 
       if (method === 'POST' && action === 'settings') {
@@ -283,7 +588,7 @@ export async function onRequest({ request, env, params }) {
         const allowed = ['night', 'emerald', 'rose', 'ocean'];
         await setSetting(env, 'hero_tag', hero);
         await setSetting(env, 'theme', allowed.includes(theme) ? theme : 'night');
-        return json({ ok: true, settings: { hero_tag: hero, theme: allowed.includes(theme) ? theme : 'night' } });
+        return json({ ok: true, settings: { hero_tag: hero, theme: allowed.includes(theme) ? theme : 'night' } }, 200, request);
       }
 
       if (method === 'POST' && action === 'password') {
@@ -291,32 +596,35 @@ export async function onRequest({ request, env, params }) {
         const current = String(body.current || '');
         const next = String(body.next || '');
         const hash = await getSetting(env, 'teacher_pass_hash');
-        if (!hash || (await sha256(current)) !== hash) return json({ error: 'كلمة السر الحالية غلط' }, 401);
-        if (next.length < 4) return json({ error: 'كلمة السر الجديدة قصيرة (4 حروف على الأقل)' }, 400);
-        await setSetting(env, 'teacher_pass_hash', await sha256(next));
-        /* every other session is signed out; the one doing the change stays in */
-        await env.DB.prepare('DELETE FROM sessions WHERE token <> ?').bind(session).run();
-        return json({ ok: true });
+        if (!hash || !(await verifyPassword(current, hash))) return json({ error: 'كلمة السر الحالية غلط' }, 401, request);
+        if (next.length < 4) return json({ error: 'كلمة السر الجديدة قصيرة (4 حروف على الأقل)' }, 400, request);
+        await setSetting(env, 'teacher_pass_hash', await hashPassword(next));
+        await env.DB.prepare("DELETE FROM sessions WHERE role = 'teacher' AND token <> ?").bind(session.token).run();
+        return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'announce') {
         const body = await readJson(request);
         const text = String(body.text || '').trim().slice(0, 2000);
-        if (!text) return json({ error: 'اكتبي الإعلان' }, 400);
-        await env.DB.prepare('INSERT INTO announcements (text) VALUES (?)').bind(text).run();
-        return json({ ok: true });
+        const grade = normGrade(body.grade);
+        const pinned = body.pinned ? 1 : 0;
+        if (!text) return json({ error: 'اكتبي الإعلان' }, 400, request);
+        await env.DB.prepare('INSERT INTO announcements (text, grade, pinned) VALUES (?, ?, ?)').bind(text, grade, pinned).run();
+        return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'vocab') {
         const body = await readJson(request);
         const theme = String(body.theme || '').trim().slice(0, 80) || 'عام';
+        const grade = normGrade(body.grade);
+        const pos = String(body.pos || '').trim().slice(0, 30);
         const fr = String(body.fr || '').trim().slice(0, 200);
         const ar = String(body.ar || '').trim().slice(0, 200);
-        if (!fr || !ar) return json({ error: 'اكتبي الكلمة والمعنى' }, 400);
+        if (!fr || !ar) return json({ error: 'اكتبي الكلمة والمعنى' }, 400, request);
         await env.DB.prepare(
-          'INSERT INTO vocab (theme, fr, ar, example, example_ar) VALUES (?, ?, ?, ?, ?)'
-        ).bind(theme, fr, ar, String(body.example || '').trim().slice(0, 300), String(body.example_ar || '').trim().slice(0, 300)).run();
-        return json({ ok: true });
+          'INSERT INTO vocab (theme, grade, pos, fr, ar, example, example_ar) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        ).bind(theme, grade, pos, fr, ar, String(body.example || '').trim().slice(0, 300), String(body.example_ar || '').trim().slice(0, 300)).run();
+        return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'verb') {
@@ -324,16 +632,17 @@ export async function onRequest({ request, env, params }) {
         const infinitive = String(body.infinitive || '').trim().slice(0, 100);
         const ar = String(body.ar || '').trim().slice(0, 200);
         const grp = String(body.grp || '').trim().slice(0, 20);
+        const grade = normGrade(body.grade);
         const data = verbData(body.present, body.passe, body.futur);
-        if (!infinitive || !ar || !data.present) return json({ error: 'كمّلي المصدر والمعنى والمضارع' }, 400);
+        if (!infinitive || !ar || !data.present) return json({ error: 'كمّلي المصدر والمعنى والمضارع' }, 400, request);
         try {
           await env.DB.prepare(
-            'INSERT INTO verbs (infinitive, ar, grp, data) VALUES (?, ?, ?, ?)'
-          ).bind(infinitive, ar, grp, JSON.stringify(data)).run();
-        } catch (e) {
-          return json({ error: 'الفعل ده موجود بالفعل' }, 400);
+            'INSERT INTO verbs (infinitive, ar, grp, grade, data) VALUES (?, ?, ?, ?, ?)'
+          ).bind(infinitive, ar, grp, grade, JSON.stringify(data)).run();
+        } catch {
+          return json({ error: 'الفعل ده موجود بالفعل' }, 400, request);
         }
-        return json({ ok: true });
+        return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'grammar') {
@@ -341,89 +650,307 @@ export async function onRequest({ request, env, params }) {
         const titleAr = String(body.title_ar || '').trim().slice(0, 200);
         const titleFr = String(body.title_fr || '').trim().slice(0, 200);
         const bodyAr = String(body.body_ar || '').trim().slice(0, 4000);
-        if (!titleAr || !bodyAr) return json({ error: 'كمّلي العنوان والشرح' }, 400);
+        const grade = normGrade(body.grade);
+        if (!titleAr || !bodyAr) return json({ error: 'كمّلي العنوان والشرح' }, 400, request);
         const max = await env.DB.prepare('SELECT COALESCE(MAX(ord), 0) AS m FROM grammar').first();
         await env.DB.prepare(
-          'INSERT INTO grammar (ord, title_ar, title_fr, body_ar, examples) VALUES (?, ?, ?, ?, ?)'
-        ).bind((max ? max.m : 0) + 1, titleAr, titleFr, bodyAr, JSON.stringify(examplePairs(body.examples))).run();
-        return json({ ok: true });
+          'INSERT INTO grammar (ord, grade, title_ar, title_fr, body_ar, examples) VALUES (?, ?, ?, ?, ?, ?)'
+        ).bind((max ? max.m : 0) + 1, grade, titleAr, titleFr, bodyAr, JSON.stringify(examplePairs(body.examples))).run();
+        return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'quiz') {
         const body = await readJson(request);
         const title = String(body.title || '').trim().slice(0, 200);
+        const grade = normGrade(body.grade);
         const questions = Array.isArray(body.questions) ? body.questions : [];
-        if (!title || !questions.length) return json({ error: 'محتاجة عنوان وسؤال واحد على الأقل' }, 400);
+        if (!title || !questions.length) return json({ error: 'محتاجة عنوان وسؤال واحد على الأقل' }, 400, request);
         const clean = questions.map(q => ({
           q: String(q.q || '').slice(0, 500),
           choices: (Array.isArray(q.choices) ? q.choices : []).map(c => String(c).slice(0, 200)).filter(Boolean),
           answer: Math.max(0, Math.min(3, Number(q.answer) || 0)),
           explain: String(q.explain || '').slice(0, 500),
         })).filter(q => q.q && q.choices.length >= 2);
-        if (!clean.length) return json({ error: 'السؤال محتاج اختيارين على الأقل' }, 400);
-        await env.DB.prepare('INSERT INTO quizzes (title, questions) VALUES (?, ?)')
-          .bind(title, JSON.stringify(clean)).run();
-        return json({ ok: true });
+        if (!clean.length) return json({ error: 'السؤال محتاج اختيارين على الأقل' }, 400, request);
+        await env.DB.prepare('INSERT INTO quizzes (title, grade, questions) VALUES (?, ?, ?)')
+          .bind(title, grade, JSON.stringify(clean)).run();
+        return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'pdf') {
         const form = await request.formData();
         const file = form.get('file');
-        if (!file || typeof file === 'string') return json({ error: 'اختاري ملف PDF' }, 400);
-        const buf = new Uint8Array(await file.arrayBuffer());
-        if (!buf.byteLength) return json({ error: 'الملف فاضي' }, 400);
-        if (buf.byteLength > MAX_PDF) return json({ error: 'الملف أكبر من 25 ميجا' }, 400);
-        const title = String(form.get('title') || file.name || 'درس').trim().slice(0, 200);
+        const extUrl = String(form.get('external_url') || '').trim().slice(0, 500);
+        const grade = normGrade(form.get('grade'));
+        const kind = form.get('kind') === 'book' ? 'book' : 'lesson';
         const unit = String(form.get('unit') || '').trim().slice(0, 100);
+
+        if (extUrl && /^https?:\/\//i.test(extUrl)) {
+          const title = String(form.get('title') || 'كتاب').trim().slice(0, 200);
+          const ins = await env.DB.prepare(
+            'INSERT INTO pdfs (title, unit, grade, kind, external_url, r2_key, size, chunks) VALUES (?, ?, ?, ?, ?, ?, 0, 0)'
+          ).bind(title, unit, grade, kind, extUrl, 'ext').run();
+          const id = ins && ins.meta ? ins.meta.last_row_id : null;
+          return json({ ok: true, id }, 200, request);
+        }
+
+        if (!file || typeof file === 'string') return json({ error: 'اختاري ملف PDF أو حطي رابط الكتاب' }, 400, request);
+        const buf = new Uint8Array(await file.arrayBuffer());
+        if (!buf.byteLength) return json({ error: 'الملف فاضي' }, 400, request);
+        if (buf.byteLength > MAX_PDF) return json({ error: 'الملف أكبر من 25 ميجا' }, 400, request);
+        const title = String(form.get('title') || file.name || 'درس').trim().slice(0, 200);
         const count = Math.max(1, Math.ceil(buf.byteLength / CHUNK));
         const ins = await env.DB.prepare(
-          'INSERT INTO pdfs (title, unit, r2_key, size, chunks) VALUES (?, ?, ?, ?, ?)'
-        ).bind(title, unit, 'd1', buf.byteLength, count).run();
+          'INSERT INTO pdfs (title, unit, grade, kind, external_url, r2_key, size, chunks) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(title, unit, grade, kind, '', 'd1', buf.byteLength, count).run();
         let id = ins && ins.meta ? ins.meta.last_row_id : null;
         if (!id) {
           const last = await env.DB.prepare('SELECT id FROM pdfs ORDER BY id DESC LIMIT 1').first();
           id = last ? last.id : null;
         }
-        if (!id) return json({ error: 'مقدرتش أحفظ الملف' }, 500);
+        if (!id) return json({ error: 'مقدرتش أحفظ الملف' }, 500, request);
         await env.DB.prepare('UPDATE pdfs SET r2_key = ? WHERE id = ?').bind('d1:' + id, id).run();
         for (let seq = 0; seq < count; seq++) {
           const slice = buf.subarray(seq * CHUNK, Math.min((seq + 1) * CHUNK, buf.byteLength));
           await env.DB.prepare('INSERT INTO pdf_chunks (pdf_id, seq, data) VALUES (?, ?, ?)')
             .bind(id, seq, slice).run();
         }
-        return json({ ok: true, id });
+        return json({ ok: true, id }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'voice') {
+        const form = await request.formData();
+        const file = form.get('audio');
+        if (!file || typeof file === 'string') return json({ error: 'سجلي الصوت أو اختاري ملف صوتي' }, 400, request);
+        const buf = new Uint8Array(await file.arrayBuffer());
+        if (!buf.byteLength) return json({ error: 'التسجيل فاضي' }, 400, request);
+        if (buf.byteLength > MAX_VOICE) return json({ error: 'التسجيل أكبر من 10 ميجا' }, 400, request);
+        const title = String(form.get('title') || 'تسجيل صوتي').trim().slice(0, 200);
+        const category = String(form.get('category') || 'تلخيص').trim().slice(0, 60);
+        const grade = normGrade(form.get('grade'));
+        const duration = Math.max(0, Math.floor(Number(form.get('duration')) || 0));
+        const mime = String(file.type || form.get('mime') || 'audio/webm').slice(0, 80);
+        const count = Math.max(1, Math.ceil(buf.byteLength / CHUNK));
+
+        const ins = await env.DB.prepare(
+          'INSERT INTO voice_notes (title, category, grade, duration, mime, size, chunks) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        ).bind(title, category, grade, duration, mime, buf.byteLength, count).run();
+        let id = ins && ins.meta ? ins.meta.last_row_id : null;
+        if (!id) {
+          const last = await env.DB.prepare('SELECT id FROM voice_notes ORDER BY id DESC LIMIT 1').first();
+          id = last ? last.id : null;
+        }
+        if (!id) return json({ error: 'مقدرتش أحفظ التسجيل' }, 500, request);
+        for (let seq = 0; seq < count; seq++) {
+          const slice = buf.subarray(seq * CHUNK, Math.min((seq + 1) * CHUNK, buf.byteLength));
+          await env.DB.prepare('INSERT INTO voice_chunks (voice_id, seq, data) VALUES (?, ?, ?)')
+            .bind(id, seq, slice).run();
+        }
+        return json({ ok: true, id }, 200, request);
       }
 
       if (method === 'POST' && action === 'student-rename') {
         const body = await readJson(request);
         const code = String(body.code || '').trim();
-        const name = String(body.name || '').trim().slice(0, 40);
-        if (!code || !name) return json({ error: 'الاسم فاضي' }, 400);
+        const name = String(body.name || '').trim().slice(0, 50);
+        if (!code || !name) return json({ error: 'الاسم فاضي' }, 400, request);
         const row = await env.DB.prepare('SELECT code FROM students WHERE code = ?').bind(code).first();
-        if (!row) return json({ error: 'الطالب ده مش موجود' }, 404);
+        if (!row) return json({ error: 'الطالب ده مش موجود' }, 404, request);
         await env.DB.prepare('UPDATE students SET name = ? WHERE code = ?').bind(name, code).run();
-        return json({ ok: true });
+        return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'del') {
         const body = await readJson(request);
-        const keyed = { vocab: 'id', verbs: 'id', grammar: 'id', quizzes: 'id', announcements: 'id', pdfs: 'id', students: 'code' };
+        const keyed = {
+          vocab: 'id', verbs: 'id', grammar: 'id', quizzes: 'id',
+          announcements: 'id', pdfs: 'id', voice_notes: 'id', students: 'code',
+        };
         const table = String(body.table || '');
         const key = keyed[table];
-        if (!key) return json({ error: 'جدول مش معروف' }, 400);
+        if (!key) return json({ error: 'جدول مش معروف' }, 400, request);
         const value = table === 'students' ? String(body.id || '') : Number(body.id);
-        if (table === 'pdfs') {
-          await env.DB.prepare('DELETE FROM pdf_chunks WHERE pdf_id = ?').bind(value).run();
-        }
+        if (table === 'pdfs') await env.DB.prepare('DELETE FROM pdf_chunks WHERE pdf_id = ?').bind(value).run();
+        if (table === 'voice_notes') await env.DB.prepare('DELETE FROM voice_chunks WHERE voice_id = ?').bind(value).run();
+        if (table === 'students') await env.DB.prepare("DELETE FROM sessions WHERE role = 'student' AND subject_id = ?").bind(value).run();
         await env.DB.prepare(`DELETE FROM ${table} WHERE ${key} = ?`).bind(value).run();
-        return json({ ok: true });
+        return json({ ok: true }, 200, request);
       }
 
-      return json({ error: 'not found', route }, 404);
+      return json({ error: 'not found', route }, 404, request);
     }
 
-    return json({ error: 'not found', route }, 404);
+    /* ------- owner (project admin full control) ------- */
+    if (route.startsWith('owner/')) {
+      const action = route.slice('owner/'.length);
+
+      if (action === 'login' && method === 'POST') {
+        const rlKey = clientIp(request, 'own');
+        const waitMin = await checkRateLimit(env, rlKey);
+        if (waitMin) return json({ error: `محاولات كتير غلط — استنى ${waitMin} دقيقة` }, 429, request);
+
+        const body = await readJson(request);
+        const password = String(body.password || '');
+        const hash = await getSetting(env, 'owner_pass_hash');
+        if (!hash) return json({ error: 'كلمة سر الأونر مش متعينة — شغّل set-password.mjs --owner' }, 500, request);
+        if (!(await verifyPassword(password, hash))) {
+          await recordLoginResult(env, rlKey, false);
+          return json({ error: 'كلمة سر الإدارة غلط' }, 401, request);
+        }
+        await recordLoginResult(env, rlKey, true);
+        const token = await createSession(env, 'owner', 'owner', '');
+        return json({ token, role: 'owner' }, 200, request);
+      }
+
+      const session = await currentSession(env, request);
+      if (!session) return json({ error: 'سجّل دخول الأول' }, 401, request);
+      if (session.role !== 'owner') return json({ error: 'غير مصرح — الصلاحية لصاحب المشروع فقط' }, 403, request);
+
+      if (method === 'GET' && action === 'dashboard') {
+        const students = await env.DB.prepare(
+          'SELECT code, name, email, grade, device_id, banned, ban_reason, xp, streak, last_active, created_at FROM students ORDER BY created_at DESC, xp DESC'
+        ).all();
+        const counts = await env.DB.prepare(
+          `SELECT (SELECT COUNT(*) FROM vocab) AS vocab,
+                  (SELECT COUNT(*) FROM verbs) AS verbs,
+                  (SELECT COUNT(*) FROM grammar) AS grammar,
+                  (SELECT COUNT(*) FROM quizzes) AS quizzes,
+                  (SELECT COUNT(*) FROM pdfs) AS pdfs,
+                  (SELECT COUNT(*) FROM voice_notes) AS voices,
+                  (SELECT COUNT(*) FROM announcements) AS announcements`
+        ).first();
+        const list = (students.results || []).map(s => ({
+          code: s.code, name: s.name, email: s.email || '', grade: s.grade || '3',
+          device_bound: !!s.device_id, banned: !!s.banned, ban_reason: s.ban_reason || '',
+          xp: Number(s.xp) || 0, streak: Number(s.streak) || 0,
+          last_active: s.last_active || null, created_at: s.created_at || null,
+        }));
+        const today = dayString();
+        const stats = {
+          total_students: list.length,
+          active_today: list.filter(s => s.last_active === today).length,
+          banned_students: list.filter(s => s.banned).length,
+          grade1: list.filter(s => s.grade === '1').length,
+          grade2: list.filter(s => s.grade === '2').length,
+          grade3: list.filter(s => s.grade === '3').length,
+          total_xp: list.reduce((a, b) => a + b.xp, 0),
+        };
+        return json({ students: list, stats, counts: counts || {} }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'student-create') {
+        const body = await readJson(request);
+        const name = String(body.name || '').trim().slice(0, 50);
+        const email = normEmail(body.email);
+        const password = String(body.password || '');
+        const grade = ['1', '2', '3'].includes(String(body.grade)) ? String(body.grade) : '3';
+        const xp = Math.max(0, Math.floor(Number(body.xp) || 0));
+        if (name.length < 2) return json({ error: 'اكتب اسم الطالب' }, 400, request);
+        if (email && !validEmail(email)) return json({ error: 'الإيميل مش مظبوط' }, 400, request);
+        if (email) {
+          const taken = await env.DB.prepare('SELECT code FROM students WHERE LOWER(email) = ?').bind(email).first();
+          if (taken) return json({ error: 'الإيميل ده مستخدم لطالب تاني' }, 409, request);
+        }
+        if (password && password.length < 4) return json({ error: 'كلمة السر 4 حروف على الأقل' }, 400, request);
+        const code = await generateStudentCode(env);
+        const passHash = password ? await hashPassword(password) : '';
+        await env.DB.prepare(
+          'INSERT INTO students (code, name, email, pass_hash, grade, xp, streak, banned, last_active) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)'
+        ).bind(code, name, email, passHash, grade, xp, dayString()).run();
+        return json({ ok: true, code }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'student-update') {
+        const body = await readJson(request);
+        const code = String(body.code || '').trim();
+        const cur = await env.DB.prepare('SELECT code, email FROM students WHERE code = ?').bind(code).first();
+        if (!cur) return json({ error: 'الطالب ده مش موجود' }, 404, request);
+
+        const name = String(body.name || '').trim().slice(0, 50);
+        const email = normEmail(body.email);
+        const grade = ['1', '2', '3'].includes(String(body.grade)) ? String(body.grade) : '3';
+        const xp = Math.max(0, Math.floor(Number(body.xp) || 0));
+        const newPass = String(body.password || '');
+
+        if (name.length < 2) return json({ error: 'الاسم قصير' }, 400, request);
+        if (email && !validEmail(email)) return json({ error: 'الإيميل مش مظبوط' }, 400, request);
+        if (email) {
+          const dup = await env.DB.prepare('SELECT code FROM students WHERE LOWER(email) = ? AND code <> ?').bind(email, code).first();
+          if (dup) return json({ error: 'الإيميل مستخدم لحساب طالب تاني' }, 409, request);
+        }
+        if (newPass && newPass.length < 4) return json({ error: 'الباسورد الجديد 4 حروف على الأقل' }, 400, request);
+
+        if (newPass) {
+          const passHash = await hashPassword(newPass);
+          await env.DB.prepare(
+            'UPDATE students SET name = ?, email = ?, pass_hash = ?, grade = ?, xp = ? WHERE code = ?'
+          ).bind(name, email, passHash, grade, xp, code).run();
+        } else {
+          await env.DB.prepare(
+            'UPDATE students SET name = ?, email = ?, grade = ?, xp = ? WHERE code = ?'
+          ).bind(name, email, grade, xp, code).run();
+        }
+        return json({ ok: true }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'student-ban') {
+        const body = await readJson(request);
+        const code = String(body.code || '').trim();
+        const banned = body.banned ? 1 : 0;
+        const reason = String(body.reason || '').trim().slice(0, 200);
+        const row = await env.DB.prepare('SELECT code FROM students WHERE code = ?').bind(code).first();
+        if (!row) return json({ error: 'الطالب مش موجود' }, 404, request);
+        await env.DB.prepare('UPDATE students SET banned = ?, ban_reason = ? WHERE code = ?').bind(banned, banned ? reason : '', code).run();
+        if (banned) {
+          await env.DB.prepare("DELETE FROM sessions WHERE role = 'student' AND subject_id = ?").bind(code).run();
+        }
+        return json({ ok: true, banned: !!banned }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'student-reset-device') {
+        const body = await readJson(request);
+        const code = String(body.code || '').trim();
+        const row = await env.DB.prepare('SELECT code FROM students WHERE code = ?').bind(code).first();
+        if (!row) return json({ error: 'الطالب مش موجود' }, 404, request);
+        await env.DB.prepare("UPDATE students SET device_id = '' WHERE code = ?").bind(code).run();
+        await env.DB.prepare("DELETE FROM sessions WHERE role = 'student' AND subject_id = ?").bind(code).run();
+        return json({ ok: true }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'student-delete') {
+        const body = await readJson(request);
+        const code = String(body.code || '').trim();
+        await env.DB.prepare("DELETE FROM sessions WHERE role = 'student' AND subject_id = ?").bind(code).run();
+        await env.DB.prepare('DELETE FROM students WHERE code = ?').bind(code).run();
+        return json({ ok: true }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'teacher-password') {
+        const body = await readJson(request);
+        const next = String(body.next || '');
+        if (next.length < 4) return json({ error: 'كلمة السر 4 حروف على الأقل' }, 400, request);
+        await setSetting(env, 'teacher_pass_hash', await hashPassword(next));
+        await env.DB.prepare("DELETE FROM sessions WHERE role = 'teacher'").run();
+        return json({ ok: true }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'password') {
+        const body = await readJson(request);
+        const current = String(body.current || '');
+        const next = String(body.next || '');
+        const hash = await getSetting(env, 'owner_pass_hash');
+        if (!hash || !(await verifyPassword(current, hash))) return json({ error: 'كلمة السر الحالية غلط' }, 401, request);
+        if (next.length < 6) return json({ error: 'كلمة سر الأونر 6 حروف على الأقل' }, 400, request);
+        await setSetting(env, 'owner_pass_hash', await hashPassword(next));
+        await env.DB.prepare("DELETE FROM sessions WHERE role = 'owner' AND token <> ?").bind(session.token).run();
+        return json({ ok: true }, 200, request);
+      }
+
+      return json({ error: 'not found', route }, 404, request);
+    }
+
+    return json({ error: 'not found', route }, 404, request);
   } catch (e) {
-    return json({ error: 'حصلت مشكلة في السيرفر', detail: String((e && e.message) || e) }, 500);
+    return json({ error: 'حصلت مشكلة في السيرفر', detail: String((e && e.message) || e) }, 500, request);
   }
 }
