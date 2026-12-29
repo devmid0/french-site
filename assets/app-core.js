@@ -853,6 +853,8 @@ function updateOnlineBadge() {
 }
 
 async function boot() {
+  if (S.teacherToken) localStorage.setItem('mme_teacher', S.teacherToken);
+  if (S.ownerToken) localStorage.setItem('mme_owner', S.ownerToken);
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }

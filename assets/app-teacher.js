@@ -134,7 +134,6 @@ function teacherHome(ov) {
       </div>
       <button class="btn primary sm" id="tQuickDaily">📝 انشري حصة النهاردة</button>
       ${!isStandalone() ? `<button class="btn green sm" id="tPwaInst">📲 ثبّتي اللوحة كتطبيق</button>` : ''}
-      ${!window.MME_OWNER ? `<button class="btn ghost sm" id="tSignOut">🚪 خروج</button>` : ''}
     </div>
     <div class="t-stats">
       <div class="t-stat"><b>${ov.students.length}</b><span>طالب مسجّل</span></div>
@@ -153,7 +152,6 @@ function teacherHome(ov) {
     </div>`;
   $('#tQuickDaily').onclick = () => teacherSection('daily');
   if ($('#tPwaInst')) $('#tPwaInst').onclick = triggerInstallPwa;
-  if ($('#tSignOut')) $('#tSignOut').onclick = () => confirmModal('عايزة تخرجي من لوحة التحكم؟', () => { setStaffToken(null); teacherLogin(); });
   renderOutboxBanner('tOutbox');
   document.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => teacherSection(b.dataset.sec));
 }
