@@ -146,10 +146,19 @@ function vHome() {
   </div>
   <div style="text-align:center;margin-top:32px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
     <a class="btn red" href="#/classement">🏆 شوف ترتيبك في التحدي</a>
+    <button class="btn green sm" id="btnOfflinePack">📥 جهّز صفك للأوفلاين</button>
     ${S.student ? `<button class="btn ghost sm" id="btnOut">تسجيل الخروج (${esc(S.student.name)})</button>` : ''}
   </div>`;
   if ($('#btnJoin')) $('#btnJoin').onclick = () => showAuthModal('reg');
   if ($('#btnOut')) $('#btnOut').onclick = () => confirmModal('عايز تخرج من حسابك؟', () => signOutStudent(true));
+  if ($('#btnOfflinePack')) $('#btnOfflinePack').onclick = async () => {
+    const b = $('#btnOfflinePack');
+    if (!navigator.onLine) return toast('لازم تكون متصل بالنت ثواني لتحميل ملفات صفك للأوفلاين');
+    b.disabled = true; b.textContent = '⏳ جاري التحضير…';
+    const res = await cacheStudentMedia(activeGrade(), (done, total) => { b.textContent = `⏳ ${done}/${total}`; });
+    b.disabled = false; b.textContent = '✅ جاهز أوفلاين';
+    toast(`تم حفظ ${res.ok} ملف ومحتوى صفك للأوفلاين ✅`, true);
+  };
   if ($('#pwaGo')) $('#pwaGo').onclick = triggerInstallPwa;
   if ($('#pwaHide')) $('#pwaHide').onclick = () => { localStorage.setItem('mme_hide_pwa', '1'); syncInstallUi(); };
   document.querySelectorAll('[data-home-task]').forEach(cb => cb.onchange = () => {
@@ -714,15 +723,26 @@ function vAnnonces() {
 async function vBoard() {
   const ag = activeGrade();
   app().innerHTML = secHead('التحدي والترتيب', 'le classement', 'أوائل الطلبة في المنصة — جمّع نقط من القاموس والريكوردات والاختبارات!') + gradeFilterBar() + '<div class="panel"><div class="spinner"></div></div>';
+  const cacheKey = 'mme_lb_' + ag;
+  let leaderboard = null, offlineUsed = false;
   try {
     const q = ['1', '2', '3'].includes(ag) ? `?grade=${ag}` : '';
-    const { leaderboard } = await api('leaderboard' + q);
-    $('.panel').innerHTML = leaderboard.length ? leaderboard.map((s, i) => `
+    const r = await api('leaderboard' + q);
+    leaderboard = r.leaderboard || [];
+    localStorage.setItem(cacheKey, JSON.stringify(leaderboard));
+  } catch {
+    try { leaderboard = JSON.parse(localStorage.getItem(cacheKey) || 'null'); offlineUsed = true; } catch { leaderboard = null; }
+  }
+  if (!leaderboard) {
+    $('.panel').innerHTML = '<div class="empty">افتح صفحة الترتيب مرة بالنت الأول وهتتحفظ معاك أوفلاين.</div>';
+    return;
+  }
+  $('.panel').innerHTML = (offlineUsed ? '<div style="margin-bottom:10px;text-align:center"><span class="grade-tag g2">📦 عرض آخر ترتيب محفوظ أوفلاين</span></div>' : '') +
+    (leaderboard.length ? leaderboard.map((s, i) => `
       <div class="lb-row">
         <span class="rank">${i + 1}</span>
         <span class="nm">${esc(s.name)} ${gradeTag(s.grade)} ${S.student && s.name === S.student.name ? ' <span style="color:var(--red);font-size:.75rem">(إنت)</span>' : ''}</span>
         <span class="xp">${s.xp} ⭐</span>
         ${s.streak > 1 ? `<span style="font-size:.8rem">🔥${s.streak}</span>` : ''}
-      </div>`).join('') : '<div class="empty">لسه مفيش طلبة في الترتيب هنا — كون أول واحد! 🚀</div>';
-  } catch { $('.panel').innerHTML = '<div class="empty">مش قادر أجيب الترتيب وأنت أوفلاين.</div>'; }
+      </div>`).join('') : '<div class="empty">لسه مفيش طلبة في الترتيب هنا — كون أول واحد! 🚀</div>');
 }

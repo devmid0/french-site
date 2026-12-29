@@ -13,10 +13,10 @@ function ownerLogin() {
       <div class="msg" id="oMsg"></div>
     </div>`;
   const go = async () => {
+    if (!navigator.onLine) { $('#oMsg').className = 'msg no'; $('#oMsg').textContent = 'لأول مرة لازم نت لتسجيل الدخول، وبعدها اللوحة هتشتغل أوفلاين.'; return; }
     try {
       const r = await api('owner/login', { method: 'POST', body: { password: $('#op').value } });
-      S.ownerToken = r.token;
-      sessionStorage.setItem('mme_owner', r.token);
+      setOwnerToken(r.token);
       ownerHome();
     } catch (e) { $('#oMsg').className = 'msg no'; $('#oMsg').textContent = e.message; }
   };
@@ -26,6 +26,7 @@ function ownerLogin() {
 }
 
 let O_DATA = null;
+let O_OFFLINE = false;
 let O_FILTER = { q: '', grade: 'all', status: 'all' };
 
 function exportStudentsCsv(list) {
@@ -69,8 +70,26 @@ function buildStudentWhatsappMsg({ name, email, grade, password, code }) {
 
 async function ownerHome() {
   app().innerHTML = '<div class="spinner"></div>';
-  try { O_DATA = await api('owner/dashboard'); }
-  catch { S.ownerToken = null; sessionStorage.removeItem('mme_owner'); return ownerLogin(); }
+  O_OFFLINE = false;
+  try {
+    O_DATA = await api('owner/dashboard');
+    localStorage.setItem('mme_owner_dash_cache', JSON.stringify(O_DATA));
+  } catch (e) {
+    if (e && (e.status === 401 || e.status === 403)) {
+      setOwnerToken(null);
+      return ownerLogin();
+    }
+    O_OFFLINE = true;
+    try { O_DATA = JSON.parse(localStorage.getItem('mme_owner_dash_cache') || 'null'); } catch { O_DATA = null; }
+    if (!O_DATA) {
+      const c = S.content || {};
+      O_DATA = {
+        students: [],
+        stats: { total_students: 0, active_today: 0, banned_students: 0, grade1: 0, grade2: 0, grade3: 0, total_xp: 0 },
+        counts: { vocab: (c.vocab || []).length, pdfs: (c.pdfs || []).length, voices: (c.voices || []).length },
+      };
+    }
+  }
   renderOwnerDashboard();
 }
 
@@ -86,6 +105,8 @@ function renderOwnerDashboard() {
   });
 
   app().innerHTML = secHead('لوحة المالك — التحكم الكامل', 'master dashboard', 'كل بيانات الطلبة، الإضافة اليدوية، تعديل الاسم والإيميل والباسورد، الحظر، وفك ربط الموبايل.') + `
+    ${(O_OFFLINE || !navigator.onLine) ? `<div class="announce" style="margin-bottom:14px"><div class="stamp">📦</div><p><b>وضع الأوفلاين:</b> معروض آخر بيانات محفوظة للطلبة (البحث، الفلترة، تصدير CSV، QR ورسائل الواتساب شغالين، والمحتوى الجديد بيتخزن لحد ما النت يرجع).</p></div>` : ''}
+    <div class="pwa-bar hidden" id="oOutbox" style="margin-bottom:14px"></div>
     <div class="t-stats">
       <div class="t-stat"><b>${stats.total_students}</b><span>إجمالي الطلبة</span></div>
       <div class="t-stat"><b>${stats.active_today}</b><span>نشط اليوم</span></div>
@@ -102,6 +123,7 @@ function renderOwnerDashboard() {
       <button class="btn primary sm" id="oTeacherPw">🔑 تعيين باسورد مدام كريمة</button>
       <button class="btn ghost sm" id="oOwnerPw">🛡️ تغيير باسورد الإدارة</button>
       <button class="btn ghost sm" id="oContentMgr">📚 إدارة المحتوى (${(counts.vocab||0)} كلمة · ${(counts.pdfs||0)} PDF · ${(counts.voices||0)} ريكورد)</button>
+      <button class="btn ghost sm" id="oSignOut">🚪 تسجيل الخروج</button>
     </div>
 
     <div class="panel">
@@ -156,6 +178,8 @@ function renderOwnerDashboard() {
   $('#oTeacherPw').onclick = () => openTeacherPwModal();
   $('#oOwnerPw').onclick = () => openOwnerPwModal();
   $('#oContentMgr').onclick = () => teacherDash('manage');
+  $('#oSignOut').onclick = () => confirmModal('عايز تخرج من لوحة الإدارة؟', () => { setOwnerToken(null); ownerLogin(); });
+  renderOutboxBanner('oOutbox');
 
   document.querySelectorAll('[data-ocopy]').forEach(b => b.onclick = () => {
     const stu = students.find(x => x.code === b.dataset.ocopy);

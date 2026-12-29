@@ -14,13 +14,24 @@ const S = {
   content: null,
   student: JSON.parse(localStorage.getItem('mme_student') || 'null'),
   studentToken: localStorage.getItem('mme_student_token') || null,
-  teacherToken: sessionStorage.getItem('mme_teacher') || null,
-  ownerToken: sessionStorage.getItem('mme_owner') || null,
+  teacherToken: localStorage.getItem('mme_teacher') || sessionStorage.getItem('mme_teacher') || null,
+  ownerToken: localStorage.getItem('mme_owner') || sessionStorage.getItem('mme_owner') || null,
   gradeFilter: localStorage.getItem('mme_grade_filter') || 'mine',
   voices: [],
   deferredPrompt: null,
   urlGrade: '',
 };
+
+function setStaffToken(t) {
+  S.teacherToken = t || null;
+  if (t) { localStorage.setItem('mme_teacher', t); sessionStorage.setItem('mme_teacher', t); }
+  else { localStorage.removeItem('mme_teacher'); sessionStorage.removeItem('mme_teacher'); localStorage.removeItem('mme_teacher_ov_cache'); }
+}
+function setOwnerToken(t) {
+  S.ownerToken = t || null;
+  if (t) { localStorage.setItem('mme_owner', t); sessionStorage.setItem('mme_owner', t); }
+  else { localStorage.removeItem('mme_owner'); sessionStorage.removeItem('mme_owner'); localStorage.removeItem('mme_owner_dash_cache'); }
+}
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const app = () => $('#app');
@@ -43,9 +54,177 @@ async function api(path, opts = {}) {
     if (r.status === 403 && d.error && d.error.includes('حظر') && !path.startsWith('owner/') && !path.startsWith('teacher/')) {
       signOutStudent(false);
     }
-    throw new Error(d.error || 'حصلت مشكلة، جرب تاني');
+    const err = new Error(d.error || 'حصلت مشكلة، جرب تاني');
+    err.status = r.status;
+    throw err;
   }
   return d;
+}
+
+/* ---------- IndexedDB Offline Outbox (for Teacher/Owner offline publishing + Blobs) ---------- */
+function outboxDb() {
+  return new Promise((res, rej) => {
+    if (!('indexedDB' in window)) return rej(new Error('no idb'));
+    const req = indexedDB.open('mme-karima-offline', 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { keyPath: 'id', autoIncrement: true });
+    };
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  });
+}
+async function outboxAdd(job) {
+  const db = await outboxDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction('outbox', 'readwrite');
+    const r = tx.objectStore('outbox').add({ ...job, createdAt: Date.now() });
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function outboxList() {
+  try {
+    const db = await outboxDb();
+    return await new Promise((res, rej) => {
+      const tx = db.transaction('outbox', 'readonly');
+      const r = tx.objectStore('outbox').getAll();
+      r.onsuccess = () => res(r.result || []);
+      r.onerror = () => rej(r.error);
+    });
+  } catch { return []; }
+}
+async function outboxRemove(id) {
+  const db = await outboxDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction('outbox', 'readwrite');
+    const r = tx.objectStore('outbox').delete(id);
+    r.onsuccess = () => res();
+    r.onerror = () => rej(r.error);
+  });
+}
+async function outboxClear() {
+  const db = await outboxDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction('outbox', 'readwrite');
+    const r = tx.objectStore('outbox').clear();
+    r.onsuccess = () => res();
+    r.onerror = () => rej(r.error);
+  });
+}
+
+function serializeFormData(fd) {
+  const entries = [];
+  for (const [k, v] of fd.entries()) {
+    if (v instanceof File) entries.push({ k, v, name: v.name });
+    else if (v instanceof Blob) entries.push({ k, v, name: 'blob.bin' });
+    else entries.push({ k, v: String(v) });
+  }
+  return entries;
+}
+function rebuildFormData(entries) {
+  const fd = new FormData();
+  for (const item of entries) {
+    if (item.v instanceof Blob) fd.append(item.k, item.v, item.name || 'file');
+    else fd.append(item.k, item.v);
+  }
+  return fd;
+}
+
+async function apiOrQueue(path, opts = {}, label = 'عملية محفوظة') {
+  if (navigator.onLine) {
+    try {
+      return await api(path, opts);
+    } catch (e) {
+      if (e && e.status) throw e;
+    }
+  }
+  const isForm = opts.body instanceof FormData;
+  await outboxAdd({
+    kind: 'request',
+    label,
+    path,
+    method: opts.method || 'POST',
+    isForm,
+    payload: isForm ? serializeFormData(opts.body) : opts.body,
+  });
+  return { ok: true, queued: true };
+}
+
+let flushingOutbox = false;
+async function outboxFlush(silent = false) {
+  if (flushingOutbox || !navigator.onLine) return 0;
+  if (!S.teacherToken && !S.ownerToken) return 0;
+  const jobs = await outboxList();
+  if (!jobs.length) return 0;
+  flushingOutbox = true;
+  let done = 0;
+  try {
+    for (const job of jobs) {
+      try {
+        if (job.kind === 'daily_bundle') {
+          let voiceId = 0;
+          if (job.voicePayload && job.voicePayload.blob) {
+            for (const vg of (job.voicePayload.grades || ['3'])) {
+              const fd = new FormData();
+              fd.append('audio', job.voicePayload.blob, 'lesson.webm');
+              fd.append('title', job.voicePayload.title);
+              fd.append('category', 'حصة اليوم');
+              fd.append('grade', vg);
+              fd.append('duration', String(job.voicePayload.duration || 0));
+              fd.append('mime', job.voicePayload.mime || 'audio/webm');
+              const vr = await api('teacher/voice', { method: 'POST', body: fd });
+              if (vr && vr.id) voiceId = vr.id;
+            }
+          }
+          await api('teacher/daily', {
+            method: 'POST',
+            body: { ...job.dailyPayload, voice_id: voiceId || job.dailyPayload.voice_id || 0 },
+          });
+        } else {
+          const body = job.isForm ? rebuildFormData(job.payload) : job.payload;
+          await api(job.path, { method: job.method || 'POST', body });
+        }
+        await outboxRemove(job.id);
+        done++;
+      } catch (e) {
+        if (!e || !e.status) break; // still offline
+        // Server rejected permanently (e.g. validation/duplicate): remove broken item so rest sync
+        await outboxRemove(job.id);
+      }
+    }
+    if (done > 0) {
+      try {
+        S.content = await api('content');
+        localStorage.setItem('mme_content_cache', JSON.stringify(S.content));
+      } catch { /* ignore */ }
+      if (!silent) toast(`تمت مزامنة ${done} حاجة كانت محفوظة أوفلاين ✅`, true);
+      if (staffMode() || ownerMode()) route();
+    }
+  } finally {
+    flushingOutbox = false;
+  }
+  return done;
+}
+
+async function cacheStudentMedia(grade, onProgress) {
+  const c = S.content || {};
+  const g = String(grade || activeGrade());
+  const urls = [
+    apiUrl(`content?grade=${encodeURIComponent(g)}`),
+    apiUrl(`leaderboard?grade=${encodeURIComponent(g)}`),
+  ];
+  (c.voices || []).filter(v => String(v.grade) === g).forEach(v => urls.push(apiUrl(`voice?id=${v.id}`)));
+  (c.pdfs || []).filter(p => String(p.grade) === g && !p.external_url).forEach(p => urls.push(apiUrl(`pdf?id=${p.id}`)));
+  let ok = 0;
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      const r = await fetch(urls[i]);
+      if (r.ok) ok++;
+    } catch { /* ignore individual failure */ }
+    if (onProgress) onProgress(i + 1, urls.length, ok);
+  }
+  return { total: urls.length, ok };
 }
 
 function readUrlGrade() {
@@ -685,9 +864,10 @@ async function boot() {
       localStorage.setItem('mme_grade_filter', ug);
     }
   }
-  window.addEventListener('online', () => { updateOnlineBadge(); flushOfflineXp(); });
+  window.addEventListener('online', () => { updateOnlineBadge(); flushOfflineXp(); outboxFlush(false); });
   window.addEventListener('offline', updateOnlineBadge);
   updateOnlineBadge();
+  outboxFlush(true);
   const ib = $('#installBtn');
   if (ib) ib.onclick = triggerInstallPwa;
   syncInstallUi();

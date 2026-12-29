@@ -13,10 +13,10 @@ function teacherLogin() {
       <div class="msg" id="tMsg"></div>
     </div>`;
   const go = async () => {
+    if (!navigator.onLine) { $('#tMsg').className = 'msg no'; $('#tMsg').textContent = 'لأول مرة لازم نت لتسجيل الدخول، وبعدها اللوحة هتشتغل أوفلاين على طول.'; return; }
     try {
       const r = await api('teacher/login', { method: 'POST', body: { password: $('#tp').value } });
-      S.teacherToken = r.token;
-      sessionStorage.setItem('mme_teacher', r.token);
+      setStaffToken(r.token);
       teacherDash();
     } catch (e) { $('#tMsg').className = 'msg no'; $('#tMsg').textContent = e.message; }
   };
@@ -26,6 +26,40 @@ function teacherLogin() {
 }
 
 let T_OV = null;
+let T_OFFLINE = false;
+async function syncContentSafe() {
+  try {
+    S.content = await api('content');
+    localStorage.setItem('mme_content_cache', JSON.stringify(S.content));
+  } catch {
+    localStorage.setItem('mme_content_cache', JSON.stringify(S.content));
+  }
+}
+async function renderOutboxBanner(targetId = 'tOutbox') {
+  const el = document.getElementById(targetId);
+  if (!el) return;
+  const jobs = await outboxList();
+  if (!jobs.length) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  el.classList.remove('hidden');
+  el.innerHTML = `
+    <div style="flex:1;min-width:210px">
+      <b>⏳ عندك ${jobs.length} حاجة متخزنة أوفلاين مستنية النت:</b>
+      <div style="font-size:.78rem;color:var(--ink-soft);margin-top:3px">${jobs.map(j => esc(j.label || 'عنصر')).join(' · ')}</div>
+    </div>
+    <button class="btn green sm" id="obSync">🔄 مزامنة دلوقتي</button>
+    <button class="btn ghost sm" id="obClear">مسح المعلّق</button>`;
+  $('#obSync', el).onclick = async () => {
+    if (!navigator.onLine) return toast('الموبايل لسه أوفلاين — أول ما يشتغل النت هيترفعوا لوحدهم');
+    const n = await outboxFlush(false);
+    if (!n) toast('تعذّرت المزامنة — تأكدي من النت');
+    renderOutboxBanner(targetId);
+  };
+  $('#obClear', el).onclick = () => confirmModal('متأكدة من مسح العناصر المحفوظة أوفلاين قبل ما تترفع؟', async () => {
+    await outboxClear();
+    renderOutboxBanner(targetId);
+    toast('تم مسح قائمة الانتظار');
+  });
+}
 const GRADE_SINGLE_OPTS = `<option value="1">أولى ثانوي</option><option value="2">تانية ثانوي</option><option value="3" selected>تالتة ثانوي</option>`;
 const GRADE_OPTS = `<option value="1">أولى ثانوي</option><option value="2">تانية ثانوي</option><option value="3" selected>تالتة ثانوي</option><option value="all">الثلاث صفوف (نسخة مستقلة لكل صف)</option>`;
 
@@ -49,8 +83,29 @@ const T_SECTIONS = [
 async function teacherDash(section) {
   app().innerHTML = '<div class="spinner"></div>';
   let ov;
-  try { ov = await api('teacher/overview'); }
-  catch { S.teacherToken = null; sessionStorage.removeItem('mme_teacher'); return teacherLogin(); }
+  T_OFFLINE = false;
+  try {
+    ov = await api('teacher/overview');
+    localStorage.setItem('mme_teacher_ov_cache', JSON.stringify(ov));
+  } catch (e) {
+    if (e && (e.status === 401 || e.status === 403)) {
+      setStaffToken(null);
+      return teacherLogin();
+    }
+    T_OFFLINE = true;
+    try { ov = JSON.parse(localStorage.getItem('mme_teacher_ov_cache') || 'null'); } catch { ov = null; }
+    if (!ov) {
+      const c = S.content || {};
+      ov = {
+        students: [],
+        counts: {
+          vocab: (c.vocab || []).length, verbs: (c.verbs || []).length,
+          quizzes: (c.quizzes || []).length, pdfs: (c.pdfs || []).length,
+          voices: (c.voices || []).length, grammar: (c.grammar || []).length,
+        },
+      };
+    }
+  }
   T_OV = ov;
   if (!section) return teacherHome(ov);
   teacherSection(section);
@@ -70,6 +125,8 @@ function teacherHome(ov) {
     students: ov.students.length + ' طالب',
   };
   app().innerHTML = secHead('أهلاً مدام كريمة 👋', 'tableau de bord', 'اختاري اللي عايزاه بضغطة واحدة — كل حاجة واضحة ومباشرة.') + `
+    ${(T_OFFLINE || !navigator.onLine) ? `<div class="announce" style="margin-bottom:14px"><div class="stamp">📦</div><p><b>وضع الأوفلاين شغال:</b> أي حصة أو كلمة أو إعلان أو فويس نوت هتنزليه دلوقتي هيتحفظ في الموبايل ويترفع للطلبة تلقائي أول ما النت يرجع.</p></div>` : ''}
+    <div class="pwa-bar hidden" id="tOutbox" style="margin-bottom:14px"></div>
     <div class="daily-hero" style="margin-bottom:18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
       <div style="flex:1;min-width:220px">
         <div style="font-size:.78rem;color:var(--gold);font-weight:700">⚡ الأسرع ليكِ بعد كل حصة</div>
@@ -77,6 +134,7 @@ function teacherHome(ov) {
       </div>
       <button class="btn primary sm" id="tQuickDaily">📝 انشري حصة النهاردة</button>
       ${!isStandalone() ? `<button class="btn green sm" id="tPwaInst">📲 ثبّتي اللوحة كتطبيق</button>` : ''}
+      ${!window.MME_OWNER ? `<button class="btn ghost sm" id="tSignOut">🚪 خروج</button>` : ''}
     </div>
     <div class="t-stats">
       <div class="t-stat"><b>${ov.students.length}</b><span>طالب مسجّل</span></div>
@@ -95,6 +153,8 @@ function teacherHome(ov) {
     </div>`;
   $('#tQuickDaily').onclick = () => teacherSection('daily');
   if ($('#tPwaInst')) $('#tPwaInst').onclick = triggerInstallPwa;
+  if ($('#tSignOut')) $('#tSignOut').onclick = () => confirmModal('عايزة تخرجي من لوحة التحكم؟', () => { setStaffToken(null); teacherLogin(); });
+  renderOutboxBanner('tOutbox');
   document.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => teacherSection(b.dataset.sec));
 }
 
@@ -475,30 +535,67 @@ function wireTeacherSection(key) {
       }
       try {
         let voice_id = 0;
-        if (dlBlob) {
-          tMsg('dlMsg', '⏳ جاري رفع التسجيل الصوتي ونشر الحصة…', 1);
-          const vGrades = grade === 'all' ? ['1', '2', '3'] : [grade];
-          for (const vg of vGrades) {
-            const fd = new FormData();
-            fd.append('audio', dlBlob, 'lesson.webm');
-            fd.append('title', '🎙️ ' + title);
-            fd.append('category', 'حصة اليوم');
-            fd.append('grade', vg);
-            fd.append('duration', String(dlSec || 0));
-            fd.append('mime', dlBlob.type || 'audio/webm');
-            const vr = await api('teacher/voice', { method: 'POST', body: fd });
-            if (vr && vr.id) voice_id = vr.id;
+        let queued = false;
+        const doQueueBundle = async () => {
+          await outboxAdd({
+            kind: 'daily_bundle',
+            label: `حصة: ${title}`,
+            voicePayload: dlBlob ? {
+              blob: dlBlob,
+              title: '🎙️ ' + title,
+              grades: grade === 'all' ? ['1', '2', '3'] : [grade],
+              duration: dlSec || 0,
+              mime: dlBlob.type || 'audio/webm',
+            } : null,
+            dailyPayload: { title, grade, next_date, tasks, words, add_to_vocab },
+          });
+          queued = true;
+        };
+
+        if (!navigator.onLine) {
+          await doQueueBundle();
+        } else {
+          try {
+            if (dlBlob) {
+              tMsg('dlMsg', '⏳ جاري رفع التسجيل الصوتي ونشر الحصة…', 1);
+              const vGrades = grade === 'all' ? ['1', '2', '3'] : [grade];
+              for (const vg of vGrades) {
+                const fd = new FormData();
+                fd.append('audio', dlBlob, 'lesson.webm');
+                fd.append('title', '🎙️ ' + title);
+                fd.append('category', 'حصة اليوم');
+                fd.append('grade', vg);
+                fd.append('duration', String(dlSec || 0));
+                fd.append('mime', dlBlob.type || 'audio/webm');
+                const vr = await api('teacher/voice', { method: 'POST', body: fd });
+                if (vr && vr.id) voice_id = vr.id;
+              }
+            }
+            const res = await api('teacher/daily', {
+              method: 'POST',
+              body: { title, grade, next_date, tasks, words, voice_id, add_to_vocab },
+            });
+            await syncContentSafe();
+            lastPublishedDaily = { title, grade, next_date, tasks, words: (S.content.daily_lessons[0] || {}).words || [] };
+            tMsg('dlMsg', `تم نشر الحصة بنجاح ✅${res.added_vocab ? ` (واتضافت ${res.added_vocab} كلمة للقاموس)` : ''}`, 1);
+            $('#dlWaBox').classList.remove('hidden');
+            toast('تم نشر الحصة كاملة للطلبة ✅', true);
+            return;
+          } catch (err) {
+            if (err && err.status) throw err;
+            await doQueueBundle();
           }
         }
-        const res = await api('teacher/daily', {
-          method: 'POST',
-          body: { title, grade, next_date, tasks, words, voice_id, add_to_vocab },
-        });
-        S.content = await api('content');
-        lastPublishedDaily = { title, grade, next_date, tasks, words: (S.content.daily_lessons[0] || {}).words || [] };
-        tMsg('dlMsg', `تم نشر الحصة بنجاح ✅${res.added_vocab ? ` (واتضافت ${res.added_vocab} كلمة للقاموس)` : ''}`, 1);
-        $('#dlWaBox').classList.remove('hidden');
-        toast('تم نشر الحصة كاملة للطلبة ✅', true);
+        if (queued) {
+          const parsedW = words.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+            const m = l.split(/\s*=\s*|\s*\|\s*|\t+|\s+-\s+|\s*:\s*/);
+            return { fr: (m[0] || '').trim(), ar: m.slice(1).join(' ').trim() };
+          }).filter(w => w.fr);
+          lastPublishedDaily = { title, grade, next_date, tasks, words: parsedW };
+          tMsg('dlMsg', '📥 اتحفظت الحصة أوفلاين عندك وهتتنشر تلقائي أول ما النت يرجع ✅', 1);
+          $('#dlWaBox').classList.remove('hidden');
+          toast('اتحفظت الحصة في وضع الأوفلاين 📥', true);
+        }
       } catch (e) { tMsg('dlMsg', e.message, 0); }
     };
     $('#dlCopyWa').onclick = () => {
@@ -563,10 +660,15 @@ function wireTeacherSection(key) {
       fd.append('mime', f.type || 'audio/webm');
       tMsg('vcMsg', 'جاري رفع التسجيل…', 1);
       try {
-        await api('teacher/voice', { method: 'POST', body: fd });
-        S.content = await api('content');
-        toast('اتنشر الفويس نوت ✅', true);
-        refresh();
+        const res = await apiOrQueue('teacher/voice', { method: 'POST', body: fd }, `فويس نوت: ${title}`);
+        if (res.queued) {
+          tMsg('vcMsg', '📥 اتحفظ الفويس نوت أوفلاين وهيترفع تلقائي أول ما النت يرجع ✅', 1);
+          toast('اتحفظ الفويس نوت أوفلاين 📥', true);
+        } else {
+          await syncContentSafe();
+          toast('اتنشر الفويس نوت ✅', true);
+          refresh();
+        }
       } catch (e) { tMsg('vcMsg', e.message, 0); }
     };
   }
@@ -599,11 +701,16 @@ function wireTeacherSection(key) {
         const title = $('#scTitle').value.trim();
         if (!title) return tMsg('scMsg', 'اكتبي عنوان الاختبار الأول', 0);
         try {
-          await api('teacher/quiz', { method: 'POST', body: { title, grade: $('#scGrade').value, questions: parsed } });
-          S.content = await api('content');
-          toast('تم نشر الاختبار بنجاح ✅', true);
+          const res = await apiOrQueue('teacher/quiz', { method: 'POST', body: { title, grade: $('#scGrade').value, questions: parsed } }, `اختبار: ${title}`);
           $('#scTxt').value = ''; parsed = []; renderPreview();
-          tMsg('scMsg', 'الاختبار اتنشر للطلبة فورًا ✅', 1);
+          if (res.queued) {
+            toast('اتحفظ الاختبار أوفلاين 📥', true);
+            tMsg('scMsg', '📥 اتحفظ الاختبار أوفلاين وهيترفع أول ما النت يرجع ✅', 1);
+          } else {
+            await syncContentSafe();
+            toast('تم نشر الاختبار بنجاح ✅', true);
+            tMsg('scMsg', 'الاختبار اتنشر للطلبة فورًا ✅', 1);
+          }
         } catch (e) { tMsg('scMsg', e.message, 0); }
       };
     };
@@ -640,7 +747,15 @@ function wireTeacherSection(key) {
       fd.append('grade', $('#pdfGrade').value);
       fd.append('kind', $('#pdfKind').value);
       tMsg('pdfMsg', 'جاري الرفع…', 1);
-      try { await api('teacher/pdf', { method: 'POST', body: fd }); S.content = await api('content'); toast('اترفع بنجاح ✅', true); refresh(); }
+      try {
+        const res = await apiOrQueue('teacher/pdf', { method: 'POST', body: fd }, `ملف PDF: ${fd.get('title')}`);
+        if (res.queued) {
+          tMsg('pdfMsg', '📥 اتحفظ الملف أوفلاين وهيترفع تلقائي أول ما النت يرجع ✅', 1);
+          toast('اتحفظ الملف أوفلاين 📥', true);
+        } else {
+          await syncContentSafe(); toast('اترفع بنجاح ✅', true); refresh();
+        }
+      }
       catch (e) { tMsg('pdfMsg', e.message, 0); }
     };
   }
@@ -662,12 +777,16 @@ function wireTeacherSection(key) {
       const grade = $('#anGrade').value;
       if (!text) return tMsg('anMsg', 'اكتبي الإعلان', 0);
       try {
-        await api('teacher/announce', { method: 'POST', body: { text, grade, pinned: $('#anPin').checked } });
-        S.content = await api('content');
+        const res = await apiOrQueue('teacher/announce', { method: 'POST', body: { text, grade, pinned: $('#anPin').checked } }, `إعلان: ${text.slice(0, 25)}`);
         lastAnn = { text, grade };
         $('#anTxt').value = '';
         $('#anCopyWa').classList.remove('hidden');
-        tMsg('anMsg', 'اتنشر الإعلان للطلبة ✅', 1);
+        if (res.queued) {
+          tMsg('anMsg', '📥 اتحفظ الإعلان أوفلاين وهيترفع أول ما النت يرجع ✅', 1);
+        } else {
+          await syncContentSafe();
+          tMsg('anMsg', 'اتنشر الإعلان للطلبة ✅', 1);
+        }
       } catch (e) { tMsg('anMsg', e.message, 0); }
     };
     $('#anCopyWa').onclick = () => {
@@ -682,17 +801,27 @@ function wireTeacherSection(key) {
       const grade = $('#vbkGrade').value;
       if (!text) return tMsg('vbkMsg', 'الصقي قائمة الكلمات الأول', 0);
       try {
-        const r = await api('teacher/vocab-bulk', { method: 'POST', body: { grade, theme, text } });
-        S.content = await api('content');
+        const r = await apiOrQueue('teacher/vocab-bulk', { method: 'POST', body: { grade, theme, text } }, `كلمات جماعية (${theme})`);
         $('#vbkTxt').value = '';
-        tMsg('vbkMsg', `تمت إضافة ${r.added} كلمة للقاموس بنجاح ✅${r.skipped ? ` (تخطّي ${r.skipped} مكرر/غير واضح)` : ''}`, 1);
-        toast(`اتضافت ${r.added} كلمة دفعة واحدة 🎉`, true);
+        if (r.queued) {
+          tMsg('vbkMsg', '📥 اتحفظت قائمة الكلمات أوفلاين وهتتضاف تلقائي أول ما النت يرجع ✅', 1);
+          toast('اتحفظت الكلمات أوفلاين 📥', true);
+        } else {
+          await syncContentSafe();
+          tMsg('vbkMsg', `تمت إضافة ${r.added} كلمة للقاموس بنجاح ✅${r.skipped ? ` (تخطّي ${r.skipped} مكرر/غير واضح)` : ''}`, 1);
+          toast(`اتضافت ${r.added} كلمة دفعة واحدة 🎉`, true);
+        }
       } catch (e) { tMsg('vbkMsg', e.message, 0); }
     };
     $('#vAdd').onclick = async () => {
       const body = { theme: $('#vTheme').value.trim() || 'عام', grade: $('#vGrade').value, fr: $('#vFr').value.trim(), ar: $('#vAr').value.trim(), example: $('#vEx').value.trim() };
       if (!body.fr || !body.ar) return tMsg('vMsg', 'اكتبي الكلمة والمعنى', 0);
-      try { await api('teacher/vocab', { method: 'POST', body }); S.content = await api('content'); $('#vFr').value = $('#vAr').value = $('#vEx').value = ''; tMsg('vMsg', 'اتضافت للقاموس ✅', 1); }
+      try {
+        const r = await apiOrQueue('teacher/vocab', { method: 'POST', body }, `كلمة: ${body.fr}`);
+        $('#vFr').value = $('#vAr').value = $('#vEx').value = '';
+        if (r.queued) tMsg('vMsg', '📥 اتحفظت الكلمة أوفلاين وهتترفع مع النت ✅', 1);
+        else { await syncContentSafe(); tMsg('vMsg', 'اتضافت للقاموس ✅', 1); }
+      }
       catch (e) { tMsg('vMsg', e.message, 0); }
     };
   }
@@ -719,7 +848,12 @@ function wireTeacherSection(key) {
     $('#grAdd').onclick = async () => {
       const body = { grade: $('#grGrade').value, title_ar: $('#grTa').value.trim(), title_fr: $('#grTf').value.trim(), body_ar: $('#grBody').value.trim(), examples: $('#grEx').value };
       if (!body.title_ar || !body.body_ar) return tMsg('grMsg', 'كمّلي العنوان والشرح', 0);
-      try { await api('teacher/grammar', { method: 'POST', body }); S.content = await api('content'); $('#grTa').value = $('#grTf').value = $('#grBody').value = $('#grEx').value = ''; tMsg('grMsg', 'اتضافت القاعدة ✅', 1); }
+      try {
+        const r = await apiOrQueue('teacher/grammar', { method: 'POST', body }, `قاعدة: ${body.title_ar}`);
+        $('#grTa').value = $('#grTf').value = $('#grBody').value = $('#grEx').value = '';
+        if (r.queued) tMsg('grMsg', '📥 اتحفظت القاعدة أوفلاين وهتترفع مع النت ✅', 1);
+        else { await syncContentSafe(); tMsg('grMsg', 'اتضافت القاعدة ✅', 1); }
+      }
       catch (e) { tMsg('grMsg', e.message, 0); }
     };
   }
@@ -728,7 +862,12 @@ function wireTeacherSection(key) {
     $('#vbAdd').onclick = async () => {
       const body = { grade: $('#vbGrade').value, infinitive: $('#vbInf').value.trim(), ar: $('#vbAr').value.trim(), grp: $('#vbGrp').value, present: $('#vbPres').value, passe: $('#vbPasse').value, futur: $('#vbFut').value };
       if (!body.infinitive || !body.ar || !body.present.trim()) return tMsg('vbMsg', 'كمّلي المصدر والمعنى والمضارع', 0);
-      try { await api('teacher/verb', { method: 'POST', body }); S.content = await api('content'); $('#vbInf').value = $('#vbAr').value = $('#vbPres').value = $('#vbPasse').value = $('#vbFut').value = ''; tMsg('vbMsg', 'اتضاف الفعل ✅', 1); }
+      try {
+        const r = await apiOrQueue('teacher/verb', { method: 'POST', body }, `فعل: ${body.infinitive}`);
+        $('#vbInf').value = $('#vbAr').value = $('#vbPres').value = $('#vbPasse').value = $('#vbFut').value = '';
+        if (r.queued) tMsg('vbMsg', '📥 اتحفظ الفعل أوفلاين وهيترفع مع النت ✅', 1);
+        else { await syncContentSafe(); tMsg('vbMsg', 'اتضاف الفعل ✅', 1); }
+      }
       catch (e) { tMsg('vbMsg', e.message, 0); }
     };
   }
@@ -745,11 +884,12 @@ function wireTeacherSection(key) {
       if (!title || !q || choices.length < 2) return tMsg('qMsg', 'كمّلي العنوان والسؤال واختيارين على الأقل', 0);
       try {
         const questions = old ? [...old.questions, { q, choices, answer: 0, explain: $('#qEx').value.trim() }] : [{ q, choices, answer: 0, explain: $('#qEx').value.trim() }];
+        if (old && !navigator.onLine) return tMsg('qMsg', 'تعديل اختبار قديم محتاج نت — تقدري تعملي اختبار جديد أوفلاين بسهولة.', 0);
         if (old) await api('teacher/del', { method: 'POST', body: { table: 'quizzes', id: +sel } });
-        await api('teacher/quiz', { method: 'POST', body: { title, grade, questions } });
-        S.content = await api('content');
-        tMsg('qMsg', 'اتضاف السؤال ✅', 1);
+        const r = await apiOrQueue('teacher/quiz', { method: 'POST', body: { title, grade, questions } }, `سؤال في ${title}`);
         $('#qQ').value = $('#qC1').value = $('#qC2').value = $('#qC3').value = $('#qC4').value = $('#qEx').value = '';
+        if (r.queued) tMsg('qMsg', '📥 اتحفظ الاختبار أوفلاين وهيترفع مع النت ✅', 1);
+        else { await syncContentSafe(); tMsg('qMsg', 'اتضاف السؤال ✅', 1); }
       } catch (e) { tMsg('qMsg', e.message, 0); }
     };
   }
@@ -757,9 +897,9 @@ function wireTeacherSection(key) {
   if (key === 'settings') {
     $('#setGo').onclick = async () => {
       try {
-        await api('teacher/settings', { method: 'POST', body: { hero_tag: $('#heroTag').value.trim(), theme: $('#themeSel').value } });
-        S.content = await api('content');
-        tMsg('setMsg', 'اتحفظت الإعدادات ✅', 1);
+        const r = await apiOrQueue('teacher/settings', { method: 'POST', body: { hero_tag: $('#heroTag').value.trim(), theme: $('#themeSel').value } }, 'تحديث إعدادات المنصة');
+        if (r.queued) tMsg('setMsg', '📥 اتحفظت الإعدادات أوفلاين وهتتطبق مع النت ✅', 1);
+        else { await syncContentSafe(); tMsg('setMsg', 'اتحفظت الإعدادات ✅', 1); }
       } catch (e) { tMsg('setMsg', e.message, 0); }
     };
   }
