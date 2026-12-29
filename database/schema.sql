@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS daily_lessons (
   next_date TEXT DEFAULT '',
   tasks TEXT DEFAULT '',
   words TEXT DEFAULT '[]',
+  voice_id INTEGER DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now'))
 );
 

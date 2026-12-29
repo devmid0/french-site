@@ -50,6 +50,64 @@ function vHome() {
   ];
   const mots = ['Bonjour', 'Merci', 'Le Caire', 'Paris', 'Croissant', 'Soleil', 'Étoile', 'Lycée', 'Rêver', 'Chanson', 'Lumière', 'Baccalauréat', 'Voyage', 'Amitié'];
   const topAnn = visibleAnns[0] || null;
+  const topDaily = dailyList[0] || null;
+  const doneMap = JSON.parse(localStorage.getItem('mme_done_tasks') || '{}');
+  const todayTasks = topDaily ? String(topDaily.tasks || '').split('\n').map(s => s.trim()).filter(Boolean) : [];
+  const todayWords = topDaily && Array.isArray(topDaily.words) ? topDaily.words : [];
+  const todayVoice = topDaily && topDaily.voice_id ? voiceList.find(v => v.id === topDaily.voice_id) : (voiceList[0] || null);
+  const showPwaBar = !isStandalone() && localStorage.getItem('mme_hide_pwa') !== '1';
+
+  const todayCardHtml = topDaily ? `
+    <div class="daily-hero" style="margin-top:24px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+        <span style="font-size:1.35rem">📌</span>
+        <div style="flex:1">
+          <div style="font-size:.78rem;color:var(--gold);font-weight:700">مطلوب منك النهاردة</div>
+          <h3 style="font-size:1.12rem;margin:0">${esc(topDaily.title)}</h3>
+        </div>
+        ${gradeTag(topDaily.grade)}
+        ${topDaily.next_date ? `<span class="grade-tag">📅 ${esc(topDaily.next_date)}</span>` : ''}
+      </div>
+      ${todayVoice ? `
+        <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(62,213,152,.10);border:1px solid rgba(62,213,152,.32);margin-bottom:12px">
+          <button class="vnote-play" style="width:38px;height:38px;font-size:1rem" data-play-voice="${todayVoice.id}">▶</button>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:.88rem;font-weight:700">🎙️ ${esc(todayVoice.title)}</div>
+            <div class="v-time" style="font-size:.75rem;color:var(--muted)">اسمع شرح/نطق مدام كريمة مباشرة</div>
+          </div>
+          <a class="btn green sm" href="#/vocaux">كل الريكوردات</a>
+        </div>` : ''}
+      ${todayTasks.length ? `
+        <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px">
+          ${todayTasks.map((t, idx) => {
+            const key = `${topDaily.id}_${idx}`;
+            const checked = !!doneMap[key];
+            return `<label style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:11px;background:rgba(255,255,255,.05);border:1px solid var(--line);cursor:pointer;${checked ? 'opacity:.6;text-decoration:line-through' : ''}">
+              <input type="checkbox" data-home-task="${key}" ${checked ? 'checked' : ''} style="width:17px;height:17px;accent-color:var(--green)">
+              <span style="flex:1;font-size:.9rem">${esc(t)}</span>
+            </label>`;
+          }).join('')}
+        </div>` : ''}
+      ${todayWords.length ? `
+        <div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px">
+          ${todayWords.slice(0, 6).map(w => `<button class="chip" data-say="${encodeURIComponent(w.fr)}" style="padding:5px 11px;font-size:.82rem">🔊 <span class="fr">${esc(w.fr)}</span>${w.ar ? ` — ${esc(w.ar)}` : ''}</button>`).join('')}
+        </div>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn primary sm" href="#/devoirs">افتح حصة اليوم بالكامل (${todayWords.length} كلمة)</a>
+        ${quizList.length ? `<a class="btn ghost sm" href="#/quiz/${quizList[0].id}">⚡ ابدأ اختبار سريع</a>` : ''}
+      </div>
+    </div>` : `
+    <div class="daily-hero" style="margin-top:24px;display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+      <div style="flex:1;min-width:220px">
+        <div style="font-size:.78rem;color:var(--gold);font-weight:700">📌 خطة مذاكرة النهاردة</div>
+        <div style="font-weight:700;font-size:1.04rem;margin-top:2px">ابدأ بـ 10 كلمات من القاموس + تمرين نطق سريع</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn primary sm" href="#/mots">📚 افتح القاموس</a>
+        <a class="btn green sm" href="#/prononciation">🎤 درّب نطقك</a>
+        ${quizList.length ? `<a class="btn ghost sm" href="#/quiz/${quizList[0].id}">⚡ اختبار</a>` : ''}
+      </div>
+    </div>`;
 
   app().innerHTML = `
   <section class="hero">
@@ -69,7 +127,13 @@ function vHome() {
     <p style="margin-top:12px;font-size:.8rem;color:var(--muted)">👆 دوس على أي كلمة فرنسية طايرة تسمع نطقها</p>
   </section>
   <div class="marquee"><div class="marquee-track">${[...mots, ...mots].map(w => `<span data-say="${encodeURIComponent(w)}">${w}</span><i>✦</i>`).join('')}</div></div>
+  ${showPwaBar ? `<div class="pwa-bar" id="pwaBanner" style="margin-top:18px">
+    <div style="flex:1;min-width:200px"><b>📲 ثبّت المنصة كتطبيق على موبايلك</b><div style="font-size:.8rem;color:var(--ink-soft)">تفتح بضغطة واحدة وتشتغل معاك أوفلاين من غير نت</div></div>
+    <button class="btn green sm" id="pwaGo">تثبيت الآن</button>
+    <button class="btn ghost sm" id="pwaHide">إخفاء</button>
+  </div>` : ''}
   ${topAnn ? `<div class="announce"><div class="stamp">📣</div><p>${esc(topAnn.text)}</p>${gradeTag(topAnn.grade)}</div>` : ''}
+  ${todayCardHtml}
   <div class="sec-head" style="justify-content:center;margin-top:36px"><h2>أقسام المنصة</h2><span class="fr-sub">tout est là</span></div>
   <div style="display:flex;justify-content:center">${gradeFilterBar()}</div>
   <div class="cards">
@@ -86,6 +150,18 @@ function vHome() {
   </div>`;
   if ($('#btnJoin')) $('#btnJoin').onclick = () => showAuthModal('reg');
   if ($('#btnOut')) $('#btnOut').onclick = () => confirmModal('عايز تخرج من حسابك؟', () => signOutStudent(true));
+  if ($('#pwaGo')) $('#pwaGo').onclick = triggerInstallPwa;
+  if ($('#pwaHide')) $('#pwaHide').onclick = () => { localStorage.setItem('mme_hide_pwa', '1'); syncInstallUi(); };
+  document.querySelectorAll('[data-home-task]').forEach(cb => cb.onchange = () => {
+    const map = JSON.parse(localStorage.getItem('mme_done_tasks') || '{}');
+    const was = !!map[cb.dataset.homeTask];
+    map[cb.dataset.homeTask] = cb.checked;
+    localStorage.setItem('mme_done_tasks', JSON.stringify(map));
+    if (cb.checked && !was) award(3);
+    vHome();
+  });
+  document.querySelectorAll('.daily-hero [data-play-voice]').forEach(btn => btn.onclick = () => playVoiceInline(btn));
+  syncInstallUi();
   if (!S.student) setTimeout(() => showAuthModal('reg'), 900);
 }
 
@@ -229,6 +305,34 @@ function fmtTime(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+function playVoiceInline(btn) {
+  const id = btn.dataset.playVoice;
+  const wrap = btn.closest('.vnote-card, .daily-hero, .panel');
+  if (curAudio && curAudio.datasetId === id) {
+    if (curAudio.paused) { curAudio.play(); btn.textContent = '⏸'; }
+    else { curAudio.pause(); btn.textContent = '▶'; }
+    return;
+  }
+  if (curAudio) { curAudio.pause(); if (curBtn) curBtn.textContent = '▶'; }
+  const a = new Audio(apiUrl(`voice?id=${id}`));
+  a.datasetId = id;
+  const spdBtn = wrap ? $('[data-spd]', wrap) : null;
+  a.playbackRate = spdBtn ? (parseFloat(spdBtn.textContent) || 1) : 1;
+  curAudio = a; curBtn = btn;
+  btn.textContent = '⏸';
+  const waveBars = wrap ? wrap.querySelectorAll('.vnote-wave i') : [];
+  const timeEl = wrap ? $('.v-time', wrap) : null;
+  a.ontimeupdate = () => {
+    if (!a.duration || !isFinite(a.duration)) return;
+    const pct = a.currentTime / a.duration;
+    const n = Math.floor(pct * waveBars.length);
+    waveBars.forEach((b, idx) => b.classList.toggle('played', idx <= n));
+    if (timeEl) timeEl.textContent = `${fmtTime(a.currentTime)} / ${fmtTime(a.duration)}`;
+  };
+  a.onended = () => { btn.textContent = '▶'; waveBars.forEach(b => b.classList.remove('played')); award(2, true); };
+  a.onerror = () => { btn.textContent = '▶'; toast('تعذّر تشغيل التسجيل'); };
+  a.play().catch(() => { btn.textContent = '▶'; });
+}
 function vVocaux() {
   const list = (S.content.voices || []).filter(v => matchesGrade(v.grade));
   const bars = [35, 65, 90, 45, 80, 55, 95, 40, 75, 60, 85, 50, 70, 90, 45, 65, 80, 55, 40, 70];
@@ -260,34 +364,7 @@ function vVocaux() {
     if (curAudio && curAudio.datasetId === b.dataset.spd) curAudio.playbackRate = nxt;
   });
 
-  document.querySelectorAll('[data-play-voice]').forEach(btn => btn.onclick = () => {
-    const id = btn.dataset.playVoice;
-    const card = btn.closest('.vnote-card');
-    if (curAudio && curAudio.datasetId === id) {
-      if (curAudio.paused) { curAudio.play(); btn.textContent = '⏸'; }
-      else { curAudio.pause(); btn.textContent = '▶'; }
-      return;
-    }
-    if (curAudio) { curAudio.pause(); if (curBtn) curBtn.textContent = '▶'; }
-    const a = new Audio(apiUrl(`voice?id=${id}`));
-    a.datasetId = id;
-    const spd = parseFloat($('[data-spd]', card).textContent) || 1;
-    a.playbackRate = spd;
-    curAudio = a; curBtn = btn;
-    btn.textContent = '⏸';
-    const waveBars = card.querySelectorAll('.vnote-wave i');
-    const timeEl = $('.v-time', card);
-    a.ontimeupdate = () => {
-      if (!a.duration || !isFinite(a.duration)) return;
-      const pct = a.currentTime / a.duration;
-      const n = Math.floor(pct * waveBars.length);
-      waveBars.forEach((b, idx) => b.classList.toggle('played', idx <= n));
-      timeEl.textContent = `${fmtTime(a.currentTime)} / ${fmtTime(a.duration)}`;
-    };
-    a.onended = () => { btn.textContent = '▶'; waveBars.forEach(b => b.classList.remove('played')); award(2, true); };
-    a.onerror = () => { btn.textContent = '▶'; toast('تعذّر تشغيل التسجيل'); };
-    a.play().catch(() => { btn.textContent = '▶'; });
-  });
+  document.querySelectorAll('[data-play-voice]').forEach(btn => btn.onclick = () => playVoiceInline(btn));
 }
 
 /* ---------- PRONUNCIATION ---------- */
@@ -572,6 +649,14 @@ function vDevoirs() {
           ${gradeTag(d.grade)}
           ${d.next_date ? `<span class="grade-tag">📅 الحصة الجاية: ${esc(d.next_date)}</span>` : ''}
         </div>
+        ${d.voice_id ? `
+          <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(62,213,152,.10);border:1px solid rgba(62,213,152,.32);margin-bottom:14px">
+            <button class="vnote-play" style="width:40px;height:40px;font-size:1rem" data-play-voice="${d.voice_id}">▶</button>
+            <div style="flex:1">
+              <div style="font-size:.9rem;font-weight:700">🎙️ تسجيل شرح ونطق الحصة</div>
+              <div class="v-time" style="font-size:.76rem;color:var(--muted)">دوسي تشغيل لسماع صوت مدام كريمة</div>
+            </div>
+          </div>` : ''}
         ${taskLines.length ? `
           <div style="margin-bottom:14px">
             <div style="font-size:.88rem;font-weight:700;color:var(--gold);margin-bottom:8px">✅ المطلوب للحصة الجاية:</div>
@@ -602,6 +687,7 @@ function vDevoirs() {
     }).join('')
     : '<div class="empty">لسه مدام كريمة منزلتش مهام لحصة النهاردة.<br>أول ما تنزل المهام والكلمات هتظهر هنا فورًا 📝</div>');
 
+  document.querySelectorAll('[data-play-voice]').forEach(btn => btn.onclick = () => playVoiceInline(btn));
   document.querySelectorAll('[data-task-key]').forEach(cb => cb.onchange = () => {
     const map = JSON.parse(localStorage.getItem('mme_done_tasks') || '{}');
     const was = !!map[cb.dataset.taskKey];

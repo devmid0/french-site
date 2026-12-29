@@ -197,8 +197,8 @@ async function buildContent(env, filterGrade = null) {
          'SELECT id, title, category, grade, duration, mime, size, created_at FROM voice_notes WHERE grade = ? ORDER BY id DESC'),
     qAll('SELECT id, text, grade, pinned, created_at FROM announcements ORDER BY pinned DESC, id DESC LIMIT 12',
          'SELECT id, text, grade, pinned, created_at FROM announcements WHERE grade = ? ORDER BY pinned DESC, id DESC LIMIT 12'),
-    qAll('SELECT id, title, grade, next_date, tasks, words, created_at FROM daily_lessons ORDER BY id DESC LIMIT 15',
-         'SELECT id, title, grade, next_date, tasks, words, created_at FROM daily_lessons WHERE grade = ? ORDER BY id DESC LIMIT 15'),
+    qAll('SELECT id, title, grade, next_date, tasks, words, COALESCE(voice_id, 0) AS voice_id, created_at FROM daily_lessons ORDER BY id DESC LIMIT 15',
+         'SELECT id, title, grade, next_date, tasks, words, COALESCE(voice_id, 0) AS voice_id, created_at FROM daily_lessons WHERE grade = ? ORDER BY id DESC LIMIT 15'),
   ]);
 
   const settings = { hero_tag: '', theme: 'night' };
@@ -242,7 +242,7 @@ async function buildContent(env, filterGrade = null) {
     announcement: annList.length ? { text: annList[0].text, created_at: annList[0].created_at, grade: annList[0].grade } : null,
     daily_lessons: (dailies.results || []).map(d => ({
       id: d.id, title: d.title, grade: d.grade || 'all', next_date: d.next_date || '',
-      tasks: d.tasks || '', words: parseJsonColumn(d.words, []), created_at: d.created_at,
+      tasks: d.tasks || '', words: parseJsonColumn(d.words, []), voice_id: Number(d.voice_id) || 0, created_at: d.created_at,
     })),
   };
 }
@@ -268,13 +268,29 @@ function verbData(present, passe, futur) {
   return data;
 }
 
+function parseBulkWords(raw) {
+  return String(raw || '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean)
+    .map(line => {
+      const m = line.split(/\s*=\s*|\s*\|\s*|\t+|\s+-\s+|\s*:\s*/);
+      if (m.length < 2) return null;
+      const fr = m[0].trim().slice(0, 200);
+      const ar = m.slice(1).join(' ').trim().slice(0, 200);
+      return (fr && ar) ? { fr, ar } : null;
+    })
+    .filter(Boolean);
+}
+
 function examplePairs(raw) {
   return String(raw || '')
     .split('\n')
     .map(line => line.trim())
     .filter(Boolean)
     .map(line => {
-      const m = line.split(/\s*=\s*|\s*\|\s*/);
+      const m = line.split(/\s*=\s*|\s*\|\s*|\t+|\s+-\s+|\s*:\s*/);
       return m.length > 1 ? [m[0].trim(), m.slice(1).join(' ').trim()] : [line, ''];
     });
 }
@@ -651,6 +667,9 @@ export async function onRequest({ request, env, params }) {
         const title = String(body.title || '').trim().slice(0, 200);
         const nextDate = String(body.next_date || '').trim().slice(0, 80);
         const tasks = String(body.tasks || '').trim().slice(0, 3000);
+        const voiceId = Math.max(0, Math.floor(Number(body.voice_id) || 0));
+        const addToVocab = !!body.add_to_vocab;
+        const vocabTheme = String(body.vocab_theme || title || 'كلمات الحصة').trim().slice(0, 80);
         let words = [];
         if (Array.isArray(body.words)) {
           words = body.words.map(w => ({
@@ -660,17 +679,55 @@ export async function onRequest({ request, env, params }) {
         } else if (typeof body.words === 'string') {
           words = examplePairs(body.words).map(([fr, ar]) => ({ fr: fr.slice(0, 150), ar: ar.slice(0, 150) })).filter(w => w.fr);
         }
-        if (!title || (!tasks && !words.length)) {
+        if (!title || (!tasks && !words.length && !voiceId)) {
           return json({ error: 'اكتبي عنوان الحصة والمهام أو الكلمات المطلوب حفظها' }, 400, request);
         }
         let lastId = null;
+        let addedVocab = 0;
         for (const g of targetGrades(body.grade)) {
           const ins = await env.DB.prepare(
-            'INSERT INTO daily_lessons (title, grade, next_date, tasks, words) VALUES (?, ?, ?, ?, ?)'
-          ).bind(title, g, nextDate, tasks, JSON.stringify(words)).run();
+            'INSERT INTO daily_lessons (title, grade, next_date, tasks, words, voice_id) VALUES (?, ?, ?, ?, ?, ?)'
+          ).bind(title, g, nextDate, tasks, JSON.stringify(words), voiceId).run();
           if (ins && ins.meta && ins.meta.last_row_id) lastId = ins.meta.last_row_id;
+          if (addToVocab && words.length) {
+            for (const w of words.slice(0, 150)) {
+              if (!w.ar) continue;
+              const exists = await env.DB.prepare('SELECT 1 AS x FROM vocab WHERE grade = ? AND LOWER(fr) = LOWER(?)').bind(g, w.fr).first();
+              if (!exists) {
+                await env.DB.prepare(
+                  'INSERT INTO vocab (theme, grade, pos, fr, ar, example, example_ar) VALUES (?, ?, ?, ?, ?, ?, ?)'
+                ).bind(vocabTheme, g, '', w.fr, w.ar, '', '').run();
+                addedVocab++;
+              }
+            }
+          }
         }
-        return json({ ok: true, id: lastId }, 200, request);
+        return json({ ok: true, id: lastId, added_vocab: addedVocab }, 200, request);
+      }
+
+      if (method === 'POST' && action === 'vocab-bulk') {
+        const body = await readJson(request);
+        const theme = String(body.theme || '').trim().slice(0, 80) || 'عام';
+        const items = Array.isArray(body.words) ? body.words : parseBulkWords(body.text);
+        if (!items.length) {
+          return json({ error: 'مفيش كلمات مفهومة — اكتبي كل كلمة في سطر بالشكل: الكلمة = المعنى' }, 400, request);
+        }
+        let added = 0;
+        let skipped = 0;
+        for (const g of targetGrades(body.grade)) {
+          for (const item of items.slice(0, 300)) {
+            const fr = String(item.fr || '').trim().slice(0, 200);
+            const ar = String(item.ar || '').trim().slice(0, 200);
+            if (!fr || !ar) { skipped++; continue; }
+            const exists = await env.DB.prepare('SELECT 1 AS x FROM vocab WHERE grade = ? AND LOWER(fr) = LOWER(?)').bind(g, fr).first();
+            if (exists) { skipped++; continue; }
+            await env.DB.prepare(
+              'INSERT INTO vocab (theme, grade, pos, fr, ar, example, example_ar) VALUES (?, ?, ?, ?, ?, ?, ?)'
+            ).bind(theme, g, String(item.pos || '').slice(0, 30), fr, ar, '', '').run();
+            added++;
+          }
+        }
+        return json({ ok: true, added, skipped }, 200, request);
       }
 
       if (method === 'POST' && action === 'vocab') {
