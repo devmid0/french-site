@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#0C1228">
+<title>Mme Karima — منصة الفرنساوي للثانوية العامة</title>
+<meta name="description" content="منصة مدام كريمة المصري لتعلم اللغة الفرنسية للثانوية العامة: قاموس شامل، ريكوردات، نطق، تصريفات، قواعد، اختبارات وكتب PDF.">
+<link rel="manifest" href="./assets/manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='4' width='9' height='24' rx='2' fill='%2327418F'/%3E%3Crect x='12' y='4' width='8' height='24' fill='%23F6F0E3'/%3E%3Crect x='21' y='4' width='9' height='24' rx='2' fill='%23C8102E'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;1,9..144,400;1,9..144,600&family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./assets/styles.css?v=7">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="#/">
+      <span class="brand-flag"><i></i><i></i><i></i></span>
+      <span class="brand-name fr">Mme Karima</span>
+    </a>
+    <nav class="nav-pills" id="nav"></nav>
+    <div class="top-right">
+      <span class="offline-pill hidden" id="offlinePill">أوفلاين</span>
+      <div class="xp-pill hidden" id="xpPill"><span>⭐</span><b id="xpVal">0</b><span class="streak hidden" id="streakVal"></span></div>
+    </div>
+  </div>
+</header>
+<main class="wrap" id="app"><div class="spinner"></div></main>
+<footer>
+  <div class="fr" style="font-family:'Fraunces',serif;font-style:italic;font-size:1.05rem;color:var(--ink)">مدام كريمة المصري ❤</div>
+  <div>منصة الثانوية العامة للغة الفرنسية · تعمل أونلاين وأوفلاين</div>
+</footer>
+<div class="toast" id="toast"></div>
+<script src="./assets/dict-data.js?v=7"></script>
+<script src="./assets/app-core.js?v=7"></script>
+<script src="./assets/app-views.js?v=7"></script>
+</body>
+</html>
