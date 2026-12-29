@@ -1,13 +1,13 @@
-const CACHE = 'mme-karima-v7';
+const CACHE = 'mme-karima-v8';
 const SHELL = [
   './',
   './index.html',
-  './assets/styles.css?v=9',
-  './assets/app-core.js?v=9',
-  './assets/dict-data.js?v=9',
-  './assets/app-views.js?v=9',
-  './assets/app-teacher.js?v=9',
-  './assets/app-owner.js?v=9',
+  './assets/styles.css?v=10',
+  './assets/app-core.js?v=10',
+  './assets/dict-data.js?v=10',
+  './assets/app-views.js?v=10',
+  './assets/app-teacher.js?v=10',
+  './assets/app-owner.js?v=10',
   './assets/manifest.webmanifest',
 ];
 
@@ -32,8 +32,8 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Cache /api/content with network-first + offline fallback
-  if (url.pathname.endsWith('/api/content')) {
+  // Cache /api/content and /api/leaderboard with network-first + offline fallback
+  if (url.pathname.endsWith('/api/content') || url.pathname.endsWith('/api/leaderboard')) {
     e.respondWith(
       fetch(req)
         .then(res => {
@@ -56,8 +56,24 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // Skip other API or cross-origin dynamic requests
-  if (url.pathname.includes('/api/') || url.origin !== self.location.origin) return;
+  // Cache Google Fonts & Tesseract OCR CDN assets offline once loaded
+  if (url.origin !== self.location.origin) {
+    if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com' || url.hostname === 'cdn.jsdelivr.net') {
+      e.respondWith(
+        caches.match(req).then(hit => {
+          const net = fetch(req).then(res => {
+            if (res.ok) caches.open(CACHE).then(c => c.put(req, res.clone()));
+            return res;
+          }).catch(() => hit);
+          return hit || net;
+        })
+      );
+    }
+    return;
+  }
+
+  // Skip dynamic API routes other than cached ones above
+  if (url.pathname.includes('/api/')) return;
 
   // Network-first for HTML/navigation so new deployments appear immediately on first load
   if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('/') || url.pathname.endsWith('.html')) {
