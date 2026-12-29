@@ -7,7 +7,6 @@
 const CHUNK = 400 * 1024;               // 400 KB per D1 blob chunk (D1 row max 1 MB)
 const MAX_PDF = 25 * 1024 * 1024;       // 25 MB max PDF
 const MAX_VOICE = 10 * 1024 * 1024;     // 10 MB max voice note
-const SESSION_TTL_DAYS = 30;
 const MAX_LOGIN_FAILS = 6;
 const LOCK_MINUTES = 5;
 
@@ -117,9 +116,6 @@ async function createSession(env, role, subjectId = '', deviceId = '') {
   await env.DB.prepare(
     'INSERT INTO sessions (token, role, subject_id, device_id) VALUES (?, ?, ?, ?)'
   ).bind(token, role, subjectId, deviceId).run();
-  await env.DB.prepare(
-    "DELETE FROM sessions WHERE created_at < datetime('now', ?)"
-  ).bind('-' + SESSION_TTL_DAYS + ' days').run();
   return token;
 }
 

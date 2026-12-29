@@ -123,7 +123,6 @@ function renderOwnerDashboard() {
       <button class="btn primary sm" id="oTeacherPw">🔑 تعيين باسورد مدام كريمة</button>
       <button class="btn ghost sm" id="oOwnerPw">🛡️ تغيير باسورد الإدارة</button>
       <button class="btn ghost sm" id="oContentMgr">📚 إدارة المحتوى (${(counts.vocab||0)} كلمة · ${(counts.pdfs||0)} PDF · ${(counts.voices||0)} ريكورد)</button>
-      <button class="btn ghost sm" id="oSignOut">🚪 تسجيل الخروج</button>
     </div>
 
     <div class="panel">
@@ -178,7 +177,6 @@ function renderOwnerDashboard() {
   $('#oTeacherPw').onclick = () => openTeacherPwModal();
   $('#oOwnerPw').onclick = () => openOwnerPwModal();
   $('#oContentMgr').onclick = () => teacherDash('manage');
-  $('#oSignOut').onclick = () => confirmModal('عايز تخرج من لوحة الإدارة؟', () => { setOwnerToken(null); ownerLogin(); });
   renderOutboxBanner('oOutbox');
 
   document.querySelectorAll('[data-ocopy]').forEach(b => b.onclick = () => {

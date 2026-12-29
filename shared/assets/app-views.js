@@ -147,10 +147,8 @@ function vHome() {
   <div style="text-align:center;margin-top:32px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
     <a class="btn red" href="#/classement">🏆 شوف ترتيبك في التحدي</a>
     <button class="btn green sm" id="btnOfflinePack">📥 جهّز صفك للأوفلاين</button>
-    ${S.student ? `<button class="btn ghost sm" id="btnOut">تسجيل الخروج (${esc(S.student.name)})</button>` : ''}
   </div>`;
   if ($('#btnJoin')) $('#btnJoin').onclick = () => showAuthModal('reg');
-  if ($('#btnOut')) $('#btnOut').onclick = () => confirmModal('عايز تخرج من حسابك؟', () => signOutStudent(true));
   if ($('#btnOfflinePack')) $('#btnOfflinePack').onclick = async () => {
     const b = $('#btnOfflinePack');
     if (!navigator.onLine) return toast('لازم تكون متصل بالنت ثواني لتحميل ملفات صفك للأوفلاين');
