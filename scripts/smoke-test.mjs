@@ -14,6 +14,7 @@ const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(`${R}/database/schema.sql`, 'utf8'));
 db.exec(readFileSync(`${R}/database/seed-content.sql`, 'utf8'));
 db.exec(readFileSync(`${R}/database/seed-thanawiya.sql`, 'utf8'));
+db.exec(readFileSync(`${R}/database/migrate-v4-strict-grades.sql`, 'utf8'));
 
 const th = createHash('sha256').update('testpass').digest('hex');
 const oh = createHash('sha256').update('ownerpass123').digest('hex');
@@ -70,6 +71,14 @@ check('same device login ok', r.status === 200 && !!r.payload.token);
 
 r = await call('POST', 'xp', { headers: { authorization: 'Bearer ' + stuToken, 'x-device-id': 'device-aaa-1111' }, body: { amount: 15 } });
 check('xp +15 via student token', r.status === 200 && r.payload.xp === 15);
+
+// 2b. Strict per-grade content isolation check (Grade 3 student gets ONLY grade 3 items)
+r = await call('GET', 'content', { headers: { authorization: 'Bearer ' + stuToken } });
+check('grade 3 student sees only grade 3 vocab', r.status === 200 && r.payload.vocab.length > 0 && r.payload.vocab.every(x => x.grade === '3'));
+check('grade 3 student sees only grade 3 grammar', r.payload.grammar.length > 0 && r.payload.grammar.every(x => x.grade === '3'));
+check('grade 3 student sees only grade 3 quizzes', r.payload.quizzes.length > 0 && r.payload.quizzes.every(x => x.grade === '3'));
+r = await call('GET', 'content?grade=1');
+check('grade 1 query returns only grade 1 items', r.status === 200 && r.payload.vocab.every(x => x.grade === '1') && r.payload.grammar.every(x => x.grade === '1'));
 
 // 3. Student cannot touch teacher or owner routes
 r = await call('GET', 'teacher/overview', { headers: { authorization: 'Bearer ' + stuToken } });

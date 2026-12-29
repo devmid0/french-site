@@ -48,11 +48,12 @@ CREATE TABLE IF NOT EXISTS vocab (
 
 CREATE TABLE IF NOT EXISTS verbs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  infinitive TEXT NOT NULL UNIQUE,
+  infinitive TEXT NOT NULL,
   ar TEXT NOT NULL,
   grp TEXT DEFAULT '',
-  grade TEXT DEFAULT 'all',
-  data TEXT NOT NULL
+  grade TEXT DEFAULT '1',
+  data TEXT NOT NULL,
+  UNIQUE(infinitive, grade)
 );
 
 CREATE TABLE IF NOT EXISTS grammar (

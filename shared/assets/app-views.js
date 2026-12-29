@@ -24,27 +24,32 @@ function allVocab() {
 function vHome() {
   const c = S.content;
   applyTheme();
-  const vocabAll = allVocab();
+  const vocabAll = allVocab().filter(w => matchesGrade(w.grade));
+  const dailyList = (c.daily_lessons || []).filter(d => matchesGrade(d.grade));
+  const voiceList = (c.voices || []).filter(v => matchesGrade(v.grade));
+  const verbList = (c.verbs || []).filter(v => matchesGrade(v.grade));
+  const gramList = (c.grammar || []).filter(g => matchesGrade(g.grade));
+  const quizList = (c.quizzes || []).filter(q => matchesGrade(q.grade));
+  const pdfList = (c.pdfs || []).filter(p => matchesGrade(p.grade));
+  const visibleAnns = (c.announcements || []).filter(a => matchesGrade(a.grade));
   const heroTag = (c.settings && c.settings.hero_tag) || 'الفرنسية <b>بقت سهلة</b> — منهج الثانوية العامة المصرية (أولى وتانية وتالتة ثانوي) مع مدام كريمة.';
   const chips = [
     ['Bonjour', 6, 8, 0], ['Merci', 78, 6, 1.2], ['Le Caire', 4, 38, 2], ['Croissant', 80, 30, .6],
     ['Soleil', 8, 68, 1.6], ['Bac', 84, 62, .3], ['Étoile', 6, 90, 2.4], ['Bravo', 82, 86, 1],
   ];
   const cards = [
-    ['#/devoirs', 'مهام وكلمات حصة اليوم', 'Devoirs du jour', 'الكلمات المطلوب حفظها بنطقها والمهام المطلوبة للحصة الجاية.', IC.daily, 'var(--gold)', (c.daily_lessons || []).length],
+    ['#/devoirs', 'مهام وكلمات حصة اليوم', 'Devoirs du jour', 'الكلمات المطلوب حفظها بنطقها والمهام المطلوبة للحصة الجاية.', IC.daily, 'var(--gold)', dailyList.length],
     ['#/mots', 'القاموس والكلمات', 'Dictionnaire', `${vocabAll.length} كلمة بالصوت والبحث السريع وكروت الحفظ.`, IC.mots, 'var(--blue)', vocabAll.length],
-    ['#/vocaux', 'التسجيلات الصوتية', 'Notes vocales', 'ريكوردات تلخيص ونطق من مدام كريمة زي الواتساب تمام.', IC.voice, 'var(--green)', (c.voices || []).length],
+    ['#/vocaux', 'التسجيلات الصوتية', 'Notes vocales', 'ريكوردات تلخيص ونطق من مدام كريمة زي الواتساب تمام.', IC.voice, 'var(--green)', voiceList.length],
     ['#/prononciation', 'تدريب النطق', 'La prononciation', 'اسمع واختار، اسمع واكتب، واتكلم والموقع يصححلك.', IC.pron, 'var(--red)', null],
-    ['#/verbes', 'تصريف الأفعال', 'La conjugaison', `${(c.verbs || []).length} فعل مصرفين في 3 أزمنة بالصوت والتدريب.`, IC.conj, 'var(--gold)', (c.verbs || []).length],
-    ['#/grammaire', 'قواعد الفرنساوي', 'La grammaire', 'كل قواعد أولى وتانية وتالتة ثانوي متلخصة بالعربي.', IC.gram, 'var(--green)', (c.grammar || []).length],
-    ['#/quiz', 'الاختبارات', "S'entraîner", `${(c.quizzes || []).length} اختبارات تفاعلية بتصحح فوري وتجمع نقط.`, IC.quiz, 'var(--blue)', (c.quizzes || []).length],
-    ['#/cours', 'كتب الثانوية وPDF', 'Livres & Cours', 'كتب الثانوية العامة وملازم الشرح، تشتغل أوفلاين.', IC.pdf, 'var(--red)', (c.pdfs || []).length],
-    ['#/annonces', 'قسم الإعلانات', 'Annonces', 'مواعيد الحصص، المراجعات، وأهم تنبيهات مدام كريمة.', IC.ann, 'var(--gold)', (c.announcements || []).length],
+    ['#/verbes', 'تصريف الأفعال', 'La conjugaison', `${verbList.length} فعل مصرفين في 3 أزمنة بالصوت والتدريب.`, IC.conj, 'var(--gold)', verbList.length],
+    ['#/grammaire', 'قواعد الفرنساوي', 'La grammaire', 'قواعد صفك الدراسي متلخصة بالعربي وأمثلة مسموعة.', IC.gram, 'var(--green)', gramList.length],
+    ['#/quiz', 'الاختبارات', "S'entraîner", `${quizList.length} اختبارات تفاعلية بتصحح فوري وتجمع نقط.`, IC.quiz, 'var(--blue)', quizList.length],
+    ['#/cours', 'كتب الثانوية وPDF', 'Livres & Cours', 'كتاب صفك الدراسي وملازم الشرح، تشتغل أوفلاين.', IC.pdf, 'var(--red)', pdfList.length],
+    ['#/annonces', 'قسم الإعلانات', 'Annonces', 'مواعيد الحصص، المراجعات، وأهم تنبيهات مدام كريمة.', IC.ann, 'var(--gold)', visibleAnns.length],
   ];
   const mots = ['Bonjour', 'Merci', 'Le Caire', 'Paris', 'Croissant', 'Soleil', 'Étoile', 'Lycée', 'Rêver', 'Chanson', 'Lumière', 'Baccalauréat', 'Voyage', 'Amitié'];
-
-  const visibleAnns = (c.announcements || []).filter(a => matchesGrade(a.grade));
-  const topAnn = visibleAnns[0] || c.announcement;
+  const topAnn = visibleAnns[0] || null;
 
   app().innerHTML = `
   <section class="hero">
@@ -53,7 +58,7 @@ function vHome() {
     <div class="hero-kicker">Apprendre le français · Égypte</div>
     <h1><span class="tri">Mme</span> <span class="rest">Karima</span></h1>
     <p class="hero-tag">${heroTag}</p>
-    <div class="eg-badge">🇪🇬 منهج الثانوية العامة المصرية · ${S.student ? `${esc(S.student.name)} (${gradeLabel(S.student.grade)})` : 'أولى وتانية وتالتة ثانوي'}</div>
+    <div class="eg-badge">🇪🇬 ${gradeLabel(activeGrade())} · ${S.student ? esc(S.student.name) : 'اختر الصف بالأسفل'}</div>
     <div class="hero-cta">
       <a class="btn primary" href="#/devoirs">📝 مهام وكلمات حصة اليوم</a>
       <a class="btn ghost" href="#/mots">افتح القاموس 📚</a>

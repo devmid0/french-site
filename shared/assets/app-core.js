@@ -54,26 +54,31 @@ function gradeTag(g) {
   return `<span class="grade-tag g${s}">${gradeLabel(s)}</span>`;
 }
 function activeGrade() {
-  if (S.gradeFilter === 'mine' && S.student && S.student.grade) return S.student.grade;
-  return S.gradeFilter === 'mine' ? 'all' : S.gradeFilter;
+  if (S.student && ['1', '2', '3'].includes(String(S.student.grade))) return String(S.student.grade);
+  return ['1', '2', '3'].includes(String(S.gradeFilter)) ? String(S.gradeFilter) : '3';
 }
 function matchesGrade(itemGrade) {
-  const ag = activeGrade();
-  if (ag === 'all') return true;
-  const g = String(itemGrade || 'all');
-  return g === 'all' || g === ag;
+  return String(itemGrade || '') === activeGrade();
 }
-function gradeFilterBar(onChange) {
+function gradeFilterBar() {
+  if (S.student && !staffMode() && !ownerMode()) {
+    const g = activeGrade();
+    return `<div style="text-align:center;margin-bottom:14px"><span class="grade-tag g${esc(g)}">🔒 مخصص لـ ${gradeLabel(g)} فقط</span></div>`;
+  }
   const cur = activeGrade();
-  const opts = [['all', 'كل الصفوف'], ['1', 'أولى ثانوي'], ['2', 'تانية ثانوي'], ['3', 'تالتة ثانوي']];
-  return `<div class="chips" style="margin-bottom:10px">${opts.map(([k, lbl]) =>
+  const opts = [['1', 'أولى ثانوي'], ['2', 'تانية ثانوي'], ['3', 'تالتة ثانوي']];
+  return `<div class="chips" style="margin-bottom:12px;justify-content:center">${opts.map(([k, lbl]) =>
     `<button class="chip gold ${cur === k ? 'on' : ''}" data-gf="${k}">${lbl}</button>`).join('')}</div>`;
 }
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
   const b = e.target.closest('[data-gf]');
-  if (!b) return;
+  if (!b || (S.student && !staffMode() && !ownerMode())) return;
   S.gradeFilter = b.dataset.gf;
   localStorage.setItem('mme_grade_filter', S.gradeFilter);
+  try {
+    S.content = await api('content?grade=' + encodeURIComponent(S.gradeFilter));
+    localStorage.setItem('mme_content_cache', JSON.stringify(S.content));
+  } catch { /* offline fallback */ }
   route();
 });
 
@@ -176,13 +181,20 @@ async function award(n, silent) {
   }
 }
 
-function signOutStudent(reload = true) {
+async function signOutStudent(reload = true) {
   S.student = null;
   S.studentToken = null;
   localStorage.removeItem('mme_student');
   localStorage.removeItem('mme_student_token');
+  localStorage.removeItem('mme_content_cache');
   updateXpPill();
-  if (reload) route();
+  if (reload) {
+    try {
+      S.content = await api('content?grade=' + encodeURIComponent(activeGrade()));
+      localStorage.setItem('mme_content_cache', JSON.stringify(S.content));
+    } catch { /* ignore */ }
+    route();
+  }
 }
 
 /* ---------- Student Auth Modal (No Email Verification — Instant Entry, 1 Phone = 1 Account) ---------- */
@@ -237,8 +249,10 @@ function showAuthModal(defaultTab = 'reg') {
           S.studentToken = r.token;
           localStorage.setItem('mme_student', JSON.stringify(r.student));
           localStorage.setItem('mme_student_token', r.token);
-          S.gradeFilter = 'mine';
-          localStorage.setItem('mme_grade_filter', 'mine');
+          S.gradeFilter = r.student.grade;
+          localStorage.setItem('mme_grade_filter', r.student.grade);
+          S.content = await api('content');
+          localStorage.setItem('mme_content_cache', JSON.stringify(S.content));
           m.remove(); updateXpPill(); route();
           toast(`أهلاً يا ${r.student.name}! كودك: ${r.student.code} 🚀`, true);
         } else {
@@ -252,8 +266,10 @@ function showAuthModal(defaultTab = 'reg') {
           S.studentToken = r.token;
           localStorage.setItem('mme_student', JSON.stringify(r.student));
           localStorage.setItem('mme_student_token', r.token);
-          S.gradeFilter = 'mine';
-          localStorage.setItem('mme_grade_filter', 'mine');
+          S.gradeFilter = r.student.grade;
+          localStorage.setItem('mme_grade_filter', r.student.grade);
+          S.content = await api('content');
+          localStorage.setItem('mme_content_cache', JSON.stringify(S.content));
           m.remove(); updateXpPill(); route();
           toast(`أهلاً بعودتك يا ${r.student.name} ⭐`, true);
         }
@@ -397,7 +413,8 @@ async function boot() {
   }
 
   try {
-    const fresh = await api('content');
+    const query = (!staffMode() && !ownerMode() && !S.studentToken) ? ('?grade=' + encodeURIComponent(activeGrade())) : '';
+    const fresh = await api('content' + query);
     S.content = fresh;
     localStorage.setItem('mme_content_cache', JSON.stringify(fresh));
   } catch (e) {

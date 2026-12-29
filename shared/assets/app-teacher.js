@@ -26,7 +26,8 @@ function teacherLogin() {
 }
 
 let T_OV = null;
-const GRADE_OPTS = `<option value="all">كل الصفوف</option><option value="1">أولى ثانوي</option><option value="2">تانية ثانوي</option><option value="3">تالتة ثانوي</option>`;
+const GRADE_SINGLE_OPTS = `<option value="1">أولى ثانوي</option><option value="2">تانية ثانوي</option><option value="3" selected>تالتة ثانوي</option>`;
+const GRADE_OPTS = `<option value="1">أولى ثانوي</option><option value="2">تانية ثانوي</option><option value="3" selected>تالتة ثانوي</option><option value="all">الثلاث صفوف (نسخة مستقلة لكل صف)</option>`;
 
 const T_SECTIONS = [
   ['daily', '📝', 'مهام وكلمات حصة اليوم'],
@@ -203,7 +204,7 @@ function teacherSection(key) {
       <div class="field"><label>عنوان التسجيل (مثال: تلخيص الوحدة الأولى / نطق كلمات الرياضة)</label><input id="vcTitle" placeholder="عنوان واضح للطلبة"></div>
       <div class="grid2">
         <div class="field"><label>النوع</label><select id="vcCat"><option>تلخيص درس</option><option>نطق كلمات</option><option>مراجعة</option></select></div>
-        <div class="field"><label>الصف الدراسي</label><select id="vcGrade">${GRADE_OPTS}</select></div>
+        <div class="field"><label>الصف الدراسي</label><select id="vcGrade">${GRADE_SINGLE_OPTS}</select></div>
       </div>
       <button class="btn green" style="width:100%;justify-content:center" id="vcUp">انشري الفويس نوت للطلبة 🎙️</button>
       <div class="msg" id="vcMsg"></div>`,
@@ -227,7 +228,7 @@ function teacherSection(key) {
     pdf: `
       <div class="grid2">
         <div class="field"><label>النوع</label><select id="pdfKind"><option value="book">📚 كتاب ثانوية عامة</option><option value="lesson">📄 ملزمة / شرح درس</option></select></div>
-        <div class="field"><label>الصف الدراسي</label><select id="pdfGrade">${GRADE_OPTS}</select></div>
+        <div class="field"><label>الصف الدراسي</label><select id="pdfGrade">${GRADE_SINGLE_OPTS}</select></div>
       </div>
       <div class="field"><label>اسم الكتاب أو الدرس</label><input id="pdfTitle" placeholder="مثال: كتاب برافو تالتة ثانوي / ملزمة الوحدة 1"></div>
       <div class="field"><label>الوحدة (اختياري)</label><input id="pdfUnit" placeholder="مثال: الوحدة الأولى"></div>

@@ -90,7 +90,8 @@ async function verifyPassword(password, storedHash) {
 }
 
 const dayString = (d = new Date()) => d.toISOString().slice(0, 10);
-const normGrade = g => (['1', '2', '3', 'all'].includes(String(g)) ? String(g) : 'all');
+const normGrade = g => (['1', '2', '3', 'all'].includes(String(g)) ? String(g) : '3');
+const targetGrades = g => (String(g) === 'all' ? ['1', '2', '3'] : [['1', '2', '3'].includes(String(g)) ? String(g) : '3']);
 const normEmail = e => String(e || '').trim().toLowerCase().slice(0, 120);
 const validEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
@@ -174,18 +175,30 @@ function parseJsonColumn(raw, fallback) {
   try { return JSON.parse(raw); } catch { return fallback; }
 }
 
-/* ---------- content (public platform data) ---------- */
-async function buildContent(env) {
+/* ---------- content (public platform data, strictly isolated by grade when specified) ---------- */
+async function buildContent(env, filterGrade = null) {
+  const g = ['1', '2', '3'].includes(String(filterGrade)) ? String(filterGrade) : null;
+  const qAll = (sqlNoWhere, sqlWithGrade) =>
+    g ? env.DB.prepare(sqlWithGrade).bind(g).all() : env.DB.prepare(sqlNoWhere).all();
+
   const [settingsRows, vocab, verbs, grammar, quizzes, pdfs, voices, anns, dailies] = await Promise.all([
     env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('hero_tag','theme')").all(),
-    env.DB.prepare('SELECT id, theme, grade, pos, fr, ar, example, example_ar FROM vocab ORDER BY theme, id').all(),
-    env.DB.prepare('SELECT id, infinitive, ar, grp, grade, data FROM verbs ORDER BY id').all(),
-    env.DB.prepare('SELECT id, ord, grade, title_ar, title_fr, body_ar, examples FROM grammar ORDER BY ord, id').all(),
-    env.DB.prepare('SELECT id, title, grade, questions FROM quizzes ORDER BY id').all(),
-    env.DB.prepare('SELECT id, title, unit, grade, kind, external_url, size, created_at FROM pdfs ORDER BY id DESC').all(),
-    env.DB.prepare('SELECT id, title, category, grade, duration, mime, size, created_at FROM voice_notes ORDER BY id DESC').all(),
-    env.DB.prepare('SELECT id, text, grade, pinned, created_at FROM announcements ORDER BY pinned DESC, id DESC LIMIT 12').all(),
-    env.DB.prepare('SELECT id, title, grade, next_date, tasks, words, created_at FROM daily_lessons ORDER BY id DESC LIMIT 15').all(),
+    qAll('SELECT id, theme, grade, pos, fr, ar, example, example_ar FROM vocab ORDER BY theme, id',
+         'SELECT id, theme, grade, pos, fr, ar, example, example_ar FROM vocab WHERE grade = ? ORDER BY theme, id'),
+    qAll('SELECT id, infinitive, ar, grp, grade, data FROM verbs ORDER BY id',
+         'SELECT id, infinitive, ar, grp, grade, data FROM verbs WHERE grade = ? ORDER BY id'),
+    qAll('SELECT id, ord, grade, title_ar, title_fr, body_ar, examples FROM grammar ORDER BY ord, id',
+         'SELECT id, ord, grade, title_ar, title_fr, body_ar, examples FROM grammar WHERE grade = ? ORDER BY ord, id'),
+    qAll('SELECT id, title, grade, questions FROM quizzes ORDER BY id',
+         'SELECT id, title, grade, questions FROM quizzes WHERE grade = ? ORDER BY id'),
+    qAll('SELECT id, title, unit, grade, kind, external_url, size, created_at FROM pdfs ORDER BY id DESC',
+         'SELECT id, title, unit, grade, kind, external_url, size, created_at FROM pdfs WHERE grade = ? ORDER BY id DESC'),
+    qAll('SELECT id, title, category, grade, duration, mime, size, created_at FROM voice_notes ORDER BY id DESC',
+         'SELECT id, title, category, grade, duration, mime, size, created_at FROM voice_notes WHERE grade = ? ORDER BY id DESC'),
+    qAll('SELECT id, text, grade, pinned, created_at FROM announcements ORDER BY pinned DESC, id DESC LIMIT 12',
+         'SELECT id, text, grade, pinned, created_at FROM announcements WHERE grade = ? ORDER BY pinned DESC, id DESC LIMIT 12'),
+    qAll('SELECT id, title, grade, next_date, tasks, words, created_at FROM daily_lessons ORDER BY id DESC LIMIT 15',
+         'SELECT id, title, grade, next_date, tasks, words, created_at FROM daily_lessons WHERE grade = ? ORDER BY id DESC LIMIT 15'),
   ]);
 
   const settings = { hero_tag: '', theme: 'night' };
@@ -311,11 +324,25 @@ export async function onRequest({ request, env, params }) {
   try {
     /* ------- public content & media ------- */
     if (method === 'GET' && route === 'content') {
-      return json(await buildContent(env), 200, request);
+      const session = await currentSession(env, request);
+      let filterGrade = url.searchParams.get('grade');
+      if (session && session.role === 'student') {
+        const stu = await env.DB.prepare('SELECT grade, banned FROM students WHERE code = ?').bind(session.subject_id).first();
+        if (stu && stu.banned) return json({ error: 'تم حظر حسابك من الإدارة' }, 403, request);
+        if (stu && ['1', '2', '3'].includes(stu.grade)) filterGrade = stu.grade;
+      } else if (session && (session.role === 'teacher' || session.role === 'owner')) {
+        filterGrade = url.searchParams.get('grade') || null;
+      }
+      return json(await buildContent(env, filterGrade), 200, request);
     }
 
     if (method === 'GET' && route === 'leaderboard') {
-      const grade = url.searchParams.get('grade');
+      const session = await currentSession(env, request);
+      let grade = url.searchParams.get('grade');
+      if (session && session.role === 'student') {
+        const stu = await env.DB.prepare('SELECT grade FROM students WHERE code = ?').bind(session.subject_id).first();
+        if (stu && ['1', '2', '3'].includes(stu.grade)) grade = stu.grade;
+      }
       const rows = grade && ['1', '2', '3'].includes(grade)
         ? await env.DB.prepare(
             'SELECT name, grade, xp, streak FROM students WHERE COALESCE(banned, 0) = 0 AND grade = ? ORDER BY xp DESC, name ASC LIMIT 25'
@@ -611,17 +638,17 @@ export async function onRequest({ request, env, params }) {
       if (method === 'POST' && action === 'announce') {
         const body = await readJson(request);
         const text = String(body.text || '').trim().slice(0, 2000);
-        const grade = normGrade(body.grade);
         const pinned = body.pinned ? 1 : 0;
         if (!text) return json({ error: 'اكتبي الإعلان' }, 400, request);
-        await env.DB.prepare('INSERT INTO announcements (text, grade, pinned) VALUES (?, ?, ?)').bind(text, grade, pinned).run();
+        for (const g of targetGrades(body.grade)) {
+          await env.DB.prepare('INSERT INTO announcements (text, grade, pinned) VALUES (?, ?, ?)').bind(text, g, pinned).run();
+        }
         return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'daily') {
         const body = await readJson(request);
         const title = String(body.title || '').trim().slice(0, 200);
-        const grade = normGrade(body.grade);
         const nextDate = String(body.next_date || '').trim().slice(0, 80);
         const tasks = String(body.tasks || '').trim().slice(0, 3000);
         let words = [];
@@ -636,23 +663,28 @@ export async function onRequest({ request, env, params }) {
         if (!title || (!tasks && !words.length)) {
           return json({ error: 'اكتبي عنوان الحصة والمهام أو الكلمات المطلوب حفظها' }, 400, request);
         }
-        const ins = await env.DB.prepare(
-          'INSERT INTO daily_lessons (title, grade, next_date, tasks, words) VALUES (?, ?, ?, ?, ?)'
-        ).bind(title, grade, nextDate, tasks, JSON.stringify(words)).run();
-        return json({ ok: true, id: ins && ins.meta ? ins.meta.last_row_id : null }, 200, request);
+        let lastId = null;
+        for (const g of targetGrades(body.grade)) {
+          const ins = await env.DB.prepare(
+            'INSERT INTO daily_lessons (title, grade, next_date, tasks, words) VALUES (?, ?, ?, ?, ?)'
+          ).bind(title, g, nextDate, tasks, JSON.stringify(words)).run();
+          if (ins && ins.meta && ins.meta.last_row_id) lastId = ins.meta.last_row_id;
+        }
+        return json({ ok: true, id: lastId }, 200, request);
       }
 
       if (method === 'POST' && action === 'vocab') {
         const body = await readJson(request);
         const theme = String(body.theme || '').trim().slice(0, 80) || 'عام';
-        const grade = normGrade(body.grade);
         const pos = String(body.pos || '').trim().slice(0, 30);
         const fr = String(body.fr || '').trim().slice(0, 200);
         const ar = String(body.ar || '').trim().slice(0, 200);
         if (!fr || !ar) return json({ error: 'اكتبي الكلمة والمعنى' }, 400, request);
-        await env.DB.prepare(
-          'INSERT INTO vocab (theme, grade, pos, fr, ar, example, example_ar) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).bind(theme, grade, pos, fr, ar, String(body.example || '').trim().slice(0, 300), String(body.example_ar || '').trim().slice(0, 300)).run();
+        for (const g of targetGrades(body.grade)) {
+          await env.DB.prepare(
+            'INSERT INTO vocab (theme, grade, pos, fr, ar, example, example_ar) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          ).bind(theme, g, pos, fr, ar, String(body.example || '').trim().slice(0, 300), String(body.example_ar || '').trim().slice(0, 300)).run();
+        }
         return json({ ok: true }, 200, request);
       }
 
@@ -661,16 +693,18 @@ export async function onRequest({ request, env, params }) {
         const infinitive = String(body.infinitive || '').trim().slice(0, 100);
         const ar = String(body.ar || '').trim().slice(0, 200);
         const grp = String(body.grp || '').trim().slice(0, 20);
-        const grade = normGrade(body.grade);
         const data = verbData(body.present, body.passe, body.futur);
         if (!infinitive || !ar || !data.present) return json({ error: 'كمّلي المصدر والمعنى والمضارع' }, 400, request);
-        try {
-          await env.DB.prepare(
-            'INSERT INTO verbs (infinitive, ar, grp, grade, data) VALUES (?, ?, ?, ?, ?)'
-          ).bind(infinitive, ar, grp, grade, JSON.stringify(data)).run();
-        } catch {
-          return json({ error: 'الفعل ده موجود بالفعل' }, 400, request);
+        let inserted = 0;
+        for (const g of targetGrades(body.grade)) {
+          try {
+            await env.DB.prepare(
+              'INSERT INTO verbs (infinitive, ar, grp, grade, data) VALUES (?, ?, ?, ?, ?)'
+            ).bind(infinitive, ar, grp, g, JSON.stringify(data)).run();
+            inserted++;
+          } catch { /* ignore if already exists in this grade */ }
         }
+        if (!inserted) return json({ error: 'الفعل ده موجود بالفعل في الصف ده' }, 400, request);
         return json({ ok: true }, 200, request);
       }
 
@@ -679,19 +713,20 @@ export async function onRequest({ request, env, params }) {
         const titleAr = String(body.title_ar || '').trim().slice(0, 200);
         const titleFr = String(body.title_fr || '').trim().slice(0, 200);
         const bodyAr = String(body.body_ar || '').trim().slice(0, 4000);
-        const grade = normGrade(body.grade);
         if (!titleAr || !bodyAr) return json({ error: 'كمّلي العنوان والشرح' }, 400, request);
         const max = await env.DB.prepare('SELECT COALESCE(MAX(ord), 0) AS m FROM grammar').first();
-        await env.DB.prepare(
-          'INSERT INTO grammar (ord, grade, title_ar, title_fr, body_ar, examples) VALUES (?, ?, ?, ?, ?, ?)'
-        ).bind((max ? max.m : 0) + 1, grade, titleAr, titleFr, bodyAr, JSON.stringify(examplePairs(body.examples))).run();
+        let ord = (max ? max.m : 0) + 1;
+        for (const g of targetGrades(body.grade)) {
+          await env.DB.prepare(
+            'INSERT INTO grammar (ord, grade, title_ar, title_fr, body_ar, examples) VALUES (?, ?, ?, ?, ?, ?)'
+          ).bind(ord, g, titleAr, titleFr, bodyAr, JSON.stringify(examplePairs(body.examples))).run();
+        }
         return json({ ok: true }, 200, request);
       }
 
       if (method === 'POST' && action === 'quiz') {
         const body = await readJson(request);
         const title = String(body.title || '').trim().slice(0, 200);
-        const grade = normGrade(body.grade);
         const questions = Array.isArray(body.questions) ? body.questions : [];
         if (!title || !questions.length) return json({ error: 'محتاجة عنوان وسؤال واحد على الأقل' }, 400, request);
         const clean = questions.map(q => ({
@@ -701,8 +736,10 @@ export async function onRequest({ request, env, params }) {
           explain: String(q.explain || '').slice(0, 500),
         })).filter(q => q.q && q.choices.length >= 2);
         if (!clean.length) return json({ error: 'السؤال محتاج اختيارين على الأقل' }, 400, request);
-        await env.DB.prepare('INSERT INTO quizzes (title, grade, questions) VALUES (?, ?, ?)')
-          .bind(title, grade, JSON.stringify(clean)).run();
+        for (const g of targetGrades(body.grade)) {
+          await env.DB.prepare('INSERT INTO quizzes (title, grade, questions) VALUES (?, ?, ?)')
+            .bind(title, g, JSON.stringify(clean)).run();
+        }
         return json({ ok: true }, 200, request);
       }
 
@@ -710,17 +747,21 @@ export async function onRequest({ request, env, params }) {
         const form = await request.formData();
         const file = form.get('file');
         const extUrl = String(form.get('external_url') || '').trim().slice(0, 500);
-        const grade = normGrade(form.get('grade'));
+        const rawGrade = form.get('grade');
+        const grade = ['1', '2', '3'].includes(String(rawGrade)) ? String(rawGrade) : '3';
         const kind = form.get('kind') === 'book' ? 'book' : 'lesson';
         const unit = String(form.get('unit') || '').trim().slice(0, 100);
 
         if (extUrl && /^https?:\/\//i.test(extUrl)) {
           const title = String(form.get('title') || 'كتاب').trim().slice(0, 200);
-          const ins = await env.DB.prepare(
-            'INSERT INTO pdfs (title, unit, grade, kind, external_url, r2_key, size, chunks) VALUES (?, ?, ?, ?, ?, ?, 0, 0)'
-          ).bind(title, unit, grade, kind, extUrl, 'ext').run();
-          const id = ins && ins.meta ? ins.meta.last_row_id : null;
-          return json({ ok: true, id }, 200, request);
+          let lastId = null;
+          for (const g of targetGrades(rawGrade)) {
+            const ins = await env.DB.prepare(
+              'INSERT INTO pdfs (title, unit, grade, kind, external_url, r2_key, size, chunks) VALUES (?, ?, ?, ?, ?, ?, 0, 0)'
+            ).bind(title, unit, g, kind, extUrl, 'ext').run();
+            if (ins && ins.meta && ins.meta.last_row_id) lastId = ins.meta.last_row_id;
+          }
+          return json({ ok: true, id: lastId }, 200, request);
         }
 
         if (!file || typeof file === 'string') return json({ error: 'اختاري ملف PDF أو حطي رابط الكتاب' }, 400, request);
@@ -756,7 +797,8 @@ export async function onRequest({ request, env, params }) {
         if (buf.byteLength > MAX_VOICE) return json({ error: 'التسجيل أكبر من 10 ميجا' }, 400, request);
         const title = String(form.get('title') || 'تسجيل صوتي').trim().slice(0, 200);
         const category = String(form.get('category') || 'تلخيص').trim().slice(0, 60);
-        const grade = normGrade(form.get('grade'));
+        const rawG = form.get('grade');
+        const grade = ['1', '2', '3'].includes(String(rawG)) ? String(rawG) : '3';
         const duration = Math.max(0, Math.floor(Number(form.get('duration')) || 0));
         const mime = String(file.type || form.get('mime') || 'audio/webm').slice(0, 80);
         const count = Math.max(1, Math.ceil(buf.byteLength / CHUNK));
