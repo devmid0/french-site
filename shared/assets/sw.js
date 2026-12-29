@@ -1,13 +1,13 @@
-const CACHE = 'mme-karima-v5';
+const CACHE = 'mme-karima-v7';
 const SHELL = [
   './',
   './index.html',
-  './assets/styles.css?v=8',
-  './assets/app-core.js?v=8',
-  './assets/dict-data.js?v=8',
-  './assets/app-views.js?v=8',
-  './assets/app-teacher.js?v=8',
-  './assets/app-owner.js?v=8',
+  './assets/styles.css?v=9',
+  './assets/app-core.js?v=9',
+  './assets/dict-data.js?v=9',
+  './assets/app-views.js?v=9',
+  './assets/app-teacher.js?v=9',
+  './assets/app-owner.js?v=9',
   './assets/manifest.webmanifest',
 ];
 
@@ -59,9 +59,22 @@ self.addEventListener('fetch', e => {
   // Skip other API or cross-origin dynamic requests
   if (url.pathname.includes('/api/') || url.origin !== self.location.origin) return;
 
-  // Stale-while-revalidate for fast instant shell
+  // Network-first for HTML/navigation so new deployments appear immediately on first load
+  if (req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('/') || url.pathname.endsWith('.html')) {
+    e.respondWith(
+      fetch(new Request(req, { cache: 'no-cache' }))
+        .then(res => {
+          if (res.ok) caches.open(CACHE).then(c => c.put(req, res.clone()));
+          return res;
+        })
+        .catch(() => caches.match(req, { ignoreSearch: true }) || caches.match('./index.html'))
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for versioned JS/CSS/manifest assets
   e.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(hit => {
+    caches.match(req).then(hit => {
       const net = fetch(req).then(res => {
         if (res.ok) caches.open(CACHE).then(c => c.put(req, res.clone()));
         return res;
