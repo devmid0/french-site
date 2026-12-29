@@ -1,13 +1,13 @@
-const CACHE = 'mme-karima-v4';
+const CACHE = 'mme-karima-v5';
 const SHELL = [
   './',
   './index.html',
-  './assets/styles.css?v=7',
-  './assets/app-core.js?v=7',
-  './assets/dict-data.js?v=7',
-  './assets/app-views.js?v=7',
-  './assets/app-teacher.js?v=7',
-  './assets/app-owner.js?v=7',
+  './assets/styles.css?v=8',
+  './assets/app-core.js?v=8',
+  './assets/dict-data.js?v=8',
+  './assets/app-views.js?v=8',
+  './assets/app-teacher.js?v=8',
+  './assets/app-owner.js?v=8',
   './assets/manifest.webmanifest',
 ];
 

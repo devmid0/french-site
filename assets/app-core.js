@@ -18,6 +18,8 @@ const S = {
   ownerToken: sessionStorage.getItem('mme_owner') || null,
   gradeFilter: localStorage.getItem('mme_grade_filter') || 'mine',
   voices: [],
+  deferredPrompt: null,
+  urlGrade: '',
 };
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -44,6 +46,282 @@ async function api(path, opts = {}) {
     throw new Error(d.error || 'حصلت مشكلة، جرب تاني');
   }
   return d;
+}
+
+function readUrlGrade() {
+  try {
+    const sp = new URLSearchParams(location.search);
+    const g = sp.get('grade');
+    if (['1', '2', '3'].includes(g)) return g;
+    const hq = (location.hash.split('?')[1] || '');
+    const hg = new URLSearchParams(hq).get('grade');
+    if (['1', '2', '3'].includes(hg)) return hg;
+  } catch { /* ignore */ }
+  return '';
+}
+
+function publicStudentBase() {
+  if (location.hostname === 'mme-karima.pages.dev') return location.origin + '/';
+  if (location.hostname.endsWith('github.io')) return location.origin + location.pathname;
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && !staffMode() && !ownerMode()) return location.origin + '/';
+  return 'https://mme-karima.pages.dev/';
+}
+
+function studentGradeLink(g) {
+  return `${publicStudentBase()}?grade=${encodeURIComponent(String(g || '3'))}`;
+}
+
+async function copyText(text, msg = 'تم النسخ ✅') {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      toast(msg, true);
+      return true;
+    }
+  } catch { /* fallback below */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast(msg, true);
+    return true;
+  } catch {
+    toast('تعذّر النسخ — انسخ النص يدويًا');
+    return false;
+  }
+}
+
+function formatDailyWhatsapp(d) {
+  const words = Array.isArray(d.words) ? d.words : [];
+  const tasks = String(d.tasks || '').split('\n').map(s => s.trim()).filter(Boolean);
+  const lines = [
+    `🇫🇷 *منصة مدام كريمة — ${gradeLabel(d.grade)}*`,
+    `📝 *${d.title}*`,
+  ];
+  if (d.next_date) lines.push(`📅 الحصة الجاية: ${d.next_date}`);
+  if (tasks.length) {
+    lines.push('', '✅ *المطلوب للحصة الجاية:*');
+    tasks.forEach(t => lines.push(`• ${t}`));
+  }
+  if (words.length) {
+    lines.push('', `🗣️ *كلمات الحفظ (${words.length} كلمة بنطقها):*`);
+    words.slice(0, 10).forEach(w => lines.push(`• ${w.fr}${w.ar ? ' = ' + w.ar : ''}`));
+    if (words.length > 10) lines.push(`… وباقي الكلمات على المنصة`);
+  }
+  lines.push('', `🔗 افتح الحصة مباشرة:`, `${publicStudentBase()}#/devoirs`);
+  return lines.join('\n');
+}
+
+function formatAnnounceWhatsapp(a) {
+  return [
+    `📣 *تنبيه من مدام كريمة — ${gradeLabel(a.grade)}*`,
+    '',
+    a.text,
+    '',
+    `🔗 تابع باقي الإعلانات على المنصة:`,
+    `${publicStudentBase()}#/annonces`,
+  ].join('\n');
+}
+
+/* ---------- PWA Install Engine ---------- */
+function isStandalone() {
+  return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || !!window.navigator.standalone;
+}
+
+function showInstallHelpModal() {
+  if ($('.modal-bk')) return;
+  const m = document.createElement('div');
+  m.className = 'modal-bk';
+  m.innerHTML = `<div class="modal">
+    <h2>📲 ثبّت التطبيق على موبايلك</h2>
+    <p>التطبيق بيشتغل بسرعة جدًا ومن غير نت بمجرد تثبيته:</p>
+    <div style="text-align:start;font-size:.9rem;line-height:1.85;background:rgba(255,255,255,.05);padding:14px;border-radius:14px;margin-bottom:14px">
+      <div style="margin-bottom:8px"><b>📱 للأندرويد (Chrome):</b><br>دوس على الثلاث نقط <b>(⋮)</b> فوق ← اختار <b>«تثبيت التطبيق»</b> أو <b>«إضافة إلى الشاشة الرئيسية»</b>.</div>
+      <div><b>🍏 للآيفون (Safari):</b><br>دوس على زر المشاركة <b>(⬆️)</b> تحت ← انزل واختار <b>«إضافة إلى الصفحة الرئيسية»</b>.</div>
+    </div>
+    <button class="btn primary sm" id="instOk">فهمت 👍</button>
+  </div>`;
+  document.body.appendChild(m);
+  $('#instOk', m).onclick = () => m.remove();
+}
+
+async function triggerInstallPwa() {
+  if (S.deferredPrompt) {
+    try {
+      S.deferredPrompt.prompt();
+      await S.deferredPrompt.userChoice;
+    } catch { /* ignore */ }
+    S.deferredPrompt = null;
+    syncInstallUi();
+    return;
+  }
+  showInstallHelpModal();
+}
+
+function syncInstallUi() {
+  const show = !isStandalone() && !ownerMode();
+  const topBtn = $('#installBtn');
+  if (topBtn) topBtn.classList.toggle('hidden', !show);
+  const banner = $('#pwaBanner');
+  if (banner) banner.classList.toggle('hidden', !show || localStorage.getItem('mme_hide_pwa') === '1');
+}
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  S.deferredPrompt = e;
+  syncInstallUi();
+});
+window.addEventListener('appinstalled', () => {
+  S.deferredPrompt = null;
+  syncInstallUi();
+  toast('تم تثبيت التطبيق على جهازك بنجاح 🎉', true);
+});
+
+/* ---------- Offline Pure-JS QR SVG Generator (Versions 1..5, Byte Mode, Level L) ---------- */
+function makeQrSvg(text, size = 176) {
+  const bytes = new TextEncoder().encode(String(text || ''));
+  const cap = [0, 17, 32, 53, 78, 106];
+  let ver = 1;
+  while (ver <= 5 && bytes.length > cap[ver]) ver++;
+  if (ver > 5) ver = 5;
+  const maxData = [0, 19, 34, 55, 80, 108][ver];
+  const ecCount = [0, 7, 10, 15, 20, 26][ver];
+  const n = ver * 4 + 17;
+
+  // GF(256) exp/log tables (0x11d)
+  const exp = new Uint8Array(512), log = new Uint8Array(256);
+  for (let i = 0, x = 1; i < 255; i++) {
+    exp[i] = exp[i + 255] = x; log[x] = i;
+    x = (x << 1) ^ (x & 0x80 ? 0x11d : 0);
+  }
+  const mul = (a, b) => (a && b ? exp[log[a] + log[b]] : 0);
+  let gen = [1];
+  for (let i = 0; i < ecCount; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= mul(gen[j], exp[i]); }
+    gen = next;
+  }
+
+  // Encode byte stream
+  const bits = [];
+  const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+  pushBits(0b0100, 4);
+  pushBits(Math.min(bytes.length, cap[ver]), 8);
+  for (let i = 0; i < Math.min(bytes.length, cap[ver]); i++) pushBits(bytes[i], 8);
+  pushBits(0, Math.min(4, maxData * 8 - bits.length));
+  while (bits.length % 8) bits.push(0);
+  const data = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let b = 0; for (let k = 0; k < 8; k++) b = (b << 1) | bits[i + k]; data.push(b);
+  }
+  for (let p = 0; data.length < maxData; p++) data.push(p % 2 ? 0x11 : 0xec);
+
+  // Reed-Solomon EC codewords
+  const rem = data.concat(new Array(ecCount).fill(0));
+  for (let i = 0; i < data.length; i++) {
+    const lead = rem[i];
+    if (lead) for (let j = 0; j < gen.length; j++) rem[i + j] ^= mul(gen[j], lead);
+  }
+  const full = data.concat(rem.slice(data.length));
+
+  // Build fixed patterns
+  const mat = Array.from({ length: n }, () => new Int8Array(n).fill(-1));
+  const res = Array.from({ length: n }, () => new Uint8Array(n));
+  const setFix = (r, c, v) => { if (r >= 0 && r < n && c >= 0 && c < n) { mat[r][c] = v ? 1 : 0; res[r][c] = 1; } };
+  const finder = (r0, c0) => {
+    for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+      const dark = r >= 0 && r <= 6 && c >= 0 && c <= 6 && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+      setFix(r0 + r, c0 + c, dark);
+    }
+  };
+  finder(0, 0); finder(0, n - 7); finder(n - 7, 0);
+  for (let i = 8; i < n - 8; i++) { setFix(6, i, i % 2 === 0); setFix(i, 6, i % 2 === 0); }
+  if (ver >= 2) {
+    const center = n - 7;
+    for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++) {
+      setFix(center + r, center + c, Math.max(Math.abs(r), Math.abs(c)) !== 1);
+    }
+  }
+  setFix(n - 8, 8, 1);
+  // Reserve format info cells
+  for (let i = 0; i <= 8; i++) {
+    if (i !== 6) { res[8][i] = 1; res[i][8] = 1; }
+    if (i < 8) res[8][n - 1 - i] = 1;
+    if (i < 7) res[n - 1 - i][8] = 1;
+  }
+
+  // Place data bits in zigzag
+  const bitStream = [];
+  full.forEach(byte => { for (let b = 7; b >= 0; b--) bitStream.push((byte >> b) & 1); });
+  let bi = 0;
+  for (let col = n - 1; col > 0; col -= 2) {
+    if (col === 6) col--;
+    const up = ((n - 1 - col) / 2) % 2 === 0;
+    for (let step = 0; step < n; step++) {
+      const r = up ? n - 1 - step : step;
+      for (let dx = 0; dx < 2; dx++) {
+        const c = col - dx;
+        if (!res[r][c]) {
+          mat[r][c] = bi < bitStream.length ? bitStream[bi++] : 0;
+        }
+      }
+    }
+  }
+
+  const maskFn = [
+    (r, c) => (r + c) % 2 === 0,
+    (r) => r % 2 === 0,
+    (_, c) => c % 3 === 0,
+    (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+    (r, c) => ((r * c) % 2 + (r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2 + (r * c) % 3) % 2) === 0,
+    (r, c) => (((r + c) % 2 + (r * c) % 3) % 2) === 0,
+  ];
+  const putFormat = (grid, maskId) => {
+    const raw = (0b01 << 3) | maskId;
+    let r = raw << 10;
+    for (let i = 14; i >= 10; i--) if ((r >> i) & 1) r ^= (0x537 << (i - 10));
+    const fmt = ((raw << 10) | r) ^ 0x5412;
+    const tl = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+    for (let k = 0; k < 15; k++) {
+      const bit = (fmt >> (14 - k)) & 1;
+      grid[tl[k][0]][tl[k][1]] = bit;
+      if (k < 7) grid[n - 1 - k][8] = bit;
+      else grid[8][n - 15 + k] = bit;
+    }
+  };
+
+  let bestGrid = null, bestPen = 1e9;
+  for (let m = 0; m < 8; m++) {
+    const g = mat.map((row, r) => row.map((v, c) => (!res[r][c] && maskFn[m](r, c) ? v ^ 1 : v)));
+    putFormat(g, m);
+    let pen = 0;
+    for (let r = 0; r < n; r++) {
+      let runR = 1, runC = 1;
+      for (let c = 1; c < n; c++) {
+        runR = g[r][c] === g[r][c - 1] ? runR + 1 : 1;
+        if (runR === 5) pen += 3; else if (runR > 5) pen++;
+        runC = g[c][r] === g[c - 1][r] ? runC + 1 : 1;
+        if (runC === 5) pen += 3; else if (runC > 5) pen++;
+        if (r < n - 1 && g[r][c] === g[r][c - 1] && g[r][c] === g[r + 1][c] && g[r][c] === g[r + 1][c - 1]) pen += 3;
+      }
+    }
+    if (pen < bestPen) { bestPen = pen; bestGrid = g; }
+  }
+
+  let rects = '';
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (bestGrid[r][c]) rects += `<rect x="${c + 2}" y="${r + 2}" width="1" height="1"/>`;
+    }
+  }
+  const vb = n + 4;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vb} ${vb}" width="${size}" height="${size}" shape-rendering="crispEdges" style="background:#fff;border-radius:12px;display:block;margin:auto"><g fill="#0C1228">${rects}</g></svg>`;
 }
 
 const GRADES = { '1': 'أولى ثانوي', '2': 'تانية ثانوي', '3': 'تالتة ثانوي', 'all': 'كل الصفوف' };
@@ -203,11 +481,13 @@ function showAuthModal(defaultTab = 'reg') {
   const m = document.createElement('div');
   m.className = 'modal-bk';
   let tab = defaultTab;
+  const preGrade = S.urlGrade || (['1', '2', '3'].includes(S.gradeFilter) ? S.gradeFilter : '');
   const render = () => {
     m.innerHTML = `<div class="modal">
       <div class="fr" style="font-family:'Fraunces',serif;font-size:1.85rem;font-weight:600">Bienvenue !</div>
       <h2>منصة مدام كريمة للفرنساوي</h2>
       <p style="margin-bottom:10px">سجل بياناتك وادخل فورًا من غير تفعيل إيميل (حساب واحد لكل موبايل 🔒)</p>
+      ${S.urlGrade ? `<div style="margin-bottom:10px"><span class="grade-tag g${esc(S.urlGrade)}">✅ رابط مباشر: ${gradeLabel(S.urlGrade)}</span></div>` : ''}
       <div class="tabs" style="justify-content:center;margin:0 0 14px">
         <button class="tab ${tab === 'reg' ? 'on' : ''}" id="tabReg">حساب جديد</button>
         <button class="tab ${tab === 'login' ? 'on' : ''}" id="tabLog">عندي حساب</button>
@@ -218,9 +498,9 @@ function showAuthModal(defaultTab = 'reg') {
         <input id="aPass" type="password" dir="ltr" placeholder="كلمة السر (4 حروف فأكثر)">
         <select id="aGrade">
           <option value="">— اختار الصف الدراسي —</option>
-          <option value="1">الصف الأول الثانوي</option>
-          <option value="2">الصف الثاني الثانوي</option>
-          <option value="3">الصف الثالث الثانوي</option>
+          <option value="1" ${preGrade === '1' ? 'selected' : ''}>الصف الأول الثانوي</option>
+          <option value="2" ${preGrade === '2' ? 'selected' : ''}>الصف الثاني الثانوي</option>
+          <option value="3" ${preGrade === '3' ? 'selected' : ''}>الصف الثالث الثانوي</option>
         </select>
         <button class="btn primary" style="width:100%;justify-content:center" id="aGo">دخول فوري 🚀</button>
       ` : `
@@ -397,9 +677,20 @@ async function boot() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
+  const ug = readUrlGrade();
+  if (ug) {
+    S.urlGrade = ug;
+    if (!S.student) {
+      S.gradeFilter = ug;
+      localStorage.setItem('mme_grade_filter', ug);
+    }
+  }
   window.addEventListener('online', () => { updateOnlineBadge(); flushOfflineXp(); });
   window.addEventListener('offline', updateOnlineBadge);
   updateOnlineBadge();
+  const ib = $('#installBtn');
+  if (ib) ib.onclick = triggerInstallPwa;
+  syncInstallUi();
 
   if (!staffMode() && !ownerMode()) {
     const sl = document.getElementById('staffLink');

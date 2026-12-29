@@ -441,3 +441,22 @@ footer a{color:var(--ink-soft);font-weight:600}
 .t-tile .lbl{font-weight:700;font-size:.94rem;display:block}
 .t-tile .cnt{color:var(--muted);font-size:.75rem;display:block;margin-top:4px}
 @media (max-width:560px){.t-tiles{grid-template-columns:repeat(2,1fr)}}
+
+.install-pill{
+  display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;font-size:.78rem;font-weight:700;
+  background:rgba(62,213,152,.15);color:var(--green);border:1px solid rgba(62,213,152,.4);cursor:pointer;transition:transform .15s;
+}
+.install-pill:hover{transform:scale(1.04)}
+.daily-hero{
+  background:linear-gradient(135deg,rgba(239,190,74,.11),rgba(108,140,255,.09));
+  border:1.5px solid rgba(239,190,74,.38);border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow);
+}
+.pwa-bar{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;border-radius:16px;
+  background:rgba(62,213,152,.09);border:1px solid rgba(62,213,152,.35);
+}
+.qr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.qr-card{
+  background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:18px;padding:18px;text-align:center;
+}
+.modal textarea{resize:vertical}

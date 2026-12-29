@@ -35,7 +35,8 @@ const T_SECTIONS = [
   ['scan', '📷', 'تصوير ورقة أسئلة'],
   ['pdf', '📚', 'كتب وملازم PDF'],
   ['announce', '📣', 'إعلان للطلبة'],
-  ['vocab', '✍️', 'إضافة كلمة للقاموس'],
+  ['vocab', '✍️', 'إضافة كلمات للقاموس'],
+  ['qr', '🔗', 'روابط و QR الصفوف'],
   ['grammar', '📖', 'إضافة قاعدة'],
   ['verb', '🎬', 'إضافة فعل'],
   ['quiz', '⚡', 'اختبار يدوي'],
@@ -69,6 +70,14 @@ function teacherHome(ov) {
     students: ov.students.length + ' طالب',
   };
   app().innerHTML = secHead('أهلاً مدام كريمة 👋', 'tableau de bord', 'اختاري اللي عايزاه بضغطة واحدة — كل حاجة واضحة ومباشرة.') + `
+    <div class="daily-hero" style="margin-bottom:18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <div style="flex:1;min-width:220px">
+        <div style="font-size:.78rem;color:var(--gold);font-weight:700">⚡ الأسرع ليكِ بعد كل حصة</div>
+        <div style="font-weight:700;font-size:1.08rem">انشري حصة النهاردة (الكلمات + الريكورد + الواجب) في خطوة واحدة</div>
+      </div>
+      <button class="btn primary sm" id="tQuickDaily">📝 انشري حصة النهاردة</button>
+      ${!isStandalone() ? `<button class="btn green sm" id="tPwaInst">📲 ثبّتي اللوحة كتطبيق</button>` : ''}
+    </div>
     <div class="t-stats">
       <div class="t-stat"><b>${ov.students.length}</b><span>طالب مسجّل</span></div>
       <div class="t-stat"><b>${ov.counts.voices || 0}</b><span>فويس نوت</span></div>
@@ -84,6 +93,8 @@ function teacherHome(ov) {
           ${counts[k] ? `<span class="cnt">${counts[k]}</span>` : ''}
         </button>`).join('')}
     </div>`;
+  $('#tQuickDaily').onclick = () => teacherSection('daily');
+  if ($('#tPwaInst')) $('#tPwaInst').onclick = triggerInstallPwa;
   document.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => teacherSection(b.dataset.sec));
 }
 
@@ -183,12 +194,28 @@ function teacherSection(key) {
       <div class="field"><label>المطلوب من الطلبة للحصة الجاية (اكتبي كل مهمة في سطر)</label><textarea id="dlTasks" rows="3" placeholder="حفظ الكلمات الجديدة\nحل واجب صفحة 14 و 15 في المذكرة\nمراجعة تصريف فعل avoir"></textarea></div>
       <div class="field"><label>الكلمات المطلوب حفظها (كل كلمة في سطر: الكلمة بالفرنسي = معناها بالعربي)</label><textarea id="dlWords" rows="5" dir="auto" placeholder="le lycée = المدرسة الثانوية\nréviser = يراجع\nun devoir = واجب منزلي"></textarea></div>
       ${accentRow('dlWords')}
-      <button class="btn primary" style="width:100%;justify-content:center;margin-top:12px" id="dlAdd">انشري مهام وكلمات الحصة للطلبة 📝</button>
+      <label style="display:flex;align-items:center;gap:8px;margin:12px 0;font-size:.9rem;cursor:pointer">
+        <input type="checkbox" id="dlAddVocab" checked> 📚 أضيفي الكلمات دي للقاموس كمان تلقائيًا
+      </label>
+      <div class="rec-box" style="padding:14px">
+        <div style="font-size:.86rem;font-weight:700;margin-bottom:8px">🎙️ تسجيل صوتي سريع مع الحصة (اختياري)</div>
+        <div style="display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap">
+          <button class="rec-btn" style="width:56px;height:56px;font-size:1.35rem;margin:0" id="dlRecBtn" type="button">🎙️</button>
+          <span class="rec-timer" style="font-size:1.2rem" id="dlRecTime">0:00</span>
+          <span style="font-size:.82rem;color:var(--ink-soft)" id="dlRecHint">دوسي وسجلي نطق الكلمات أو ملخص الحصة</span>
+        </div>
+        <audio id="dlRecPrev" controls class="hidden" style="width:100%;margin-top:10px"></audio>
+      </div>
+      <button class="btn primary" style="width:100%;justify-content:center;margin-top:10px" id="dlAdd">🚀 انشري الحصة كلها للطلبة</button>
       <div class="msg" id="dlMsg"></div>
+      <div id="dlWaBox" class="hidden" style="margin-top:10px;text-align:center">
+        <button class="btn green sm" id="dlCopyWa">📱 انسخي رسالة جاهزة لجروب الواتساب</button>
+      </div>
       <div style="margin-top:18px">
         ${(c.daily_lessons || []).map(d => `
-          <div class="vrow" style="margin-bottom:6px">
-            <span style="flex:1;font-size:.88rem"><b>${esc(d.title)}</b> ${gradeTag(d.grade)} · ${(d.words || []).length} كلمة</span>
+          <div class="vrow" style="margin-bottom:6px;flex-wrap:wrap">
+            <span style="flex:1;font-size:.88rem"><b>${esc(d.title)}</b> ${gradeTag(d.grade)} · ${(d.words || []).length} كلمة${d.voice_id ? ' · 🎙️' : ''}</span>
+            <button class="act-btn green" data-wa-daily="${d.id}">📱 واتساب</button>
             <button class="del-btn" data-del="daily_lessons" data-id="${d.id}">مسح</button>
           </div>`).join('')}
       </div>`,
@@ -238,15 +265,39 @@ function teacherSection(key) {
       <div class="msg" id="pdfMsg"></div>`,
 
     announce: `
+      <div class="field"><label>قوالب جاهزة بضغطة واحدة</label>
+        <div class="chips" style="margin-bottom:6px">
+          <button type="button" class="chip" data-tpl="session">📅 تذكير بميعاد حصة</button>
+          <button type="button" class="chip" data-tpl="exam">📝 ميعاد امتحان شامل</button>
+          <button type="button" class="chip" data-tpl="delay">⏰ تعديل / تأجيل حصة</button>
+          <button type="button" class="chip" data-tpl="rev">🔥 مراجعة نهائية</button>
+        </div>
+      </div>
       <div class="field"><label>الصف الدراسي</label><select id="anGrade">${GRADE_OPTS}</select></div>
       <div class="field"><label>نص الإعلان</label><textarea id="anTxt" rows="4" placeholder="مثال: امتحان الوحدة الأولى يوم الخميس الساعة 6"></textarea></div>
       <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;font-size:.9rem;cursor:pointer">
         <input type="checkbox" id="anPin" checked> 📌 تثبيت الإعلان في أعلى الصفحة
       </label>
-      <button class="btn primary sm" id="anGo">انشري الإعلان 📣</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary sm" id="anGo">انشري الإعلان 📣</button>
+        <button class="btn green sm hidden" id="anCopyWa">📱 انسخي لجروب الواتساب</button>
+      </div>
       <div class="msg" id="anMsg"></div>`,
 
     vocab: `
+      <div style="padding:14px;border-radius:14px;background:rgba(108,140,255,.08);border:1px solid rgba(108,140,255,.32);margin-bottom:18px">
+        <h3 style="font-size:1.02rem;margin-bottom:8px">⚡ لصق كلمات كتير دفعة واحدة (الأسرع)</h3>
+        <div class="grid2">
+          <div class="field"><label>الصف الدراسي</label><select id="vbkGrade">${GRADE_OPTS}</select></div>
+          <div class="field"><label>الموضوع / الوحدة</label><input id="vbkTheme" list="themesList" placeholder="مثال: الوحدة الأولى"></div>
+        </div>
+        <div class="field"><label>الصقي القائمة هنا (كل سطر: الكلمة بالفرنسي = معناها بالعربي)</label>
+          <textarea id="vbkTxt" rows="6" dir="auto" placeholder="le sport = الرياضة\nun ballon = كرة\nle stade = الاستاد\ns'entraîner = يتدرب"></textarea>
+        </div>
+        <button class="btn primary sm" id="vbkGo">إضافة كل الكلمات دفعة واحدة ⚡</button>
+        <div class="msg" id="vbkMsg"></div>
+      </div>
+      <h3 style="font-size:.98rem;margin-bottom:10px;color:var(--ink-soft)">✍️ أو إضافة كلمة واحدة بمثال</h3>
       <div class="grid2">
         <div class="field"><label>الصف الدراسي</label><select id="vGrade">${GRADE_OPTS}</select></div>
         <div class="field"><label>الموضوع</label><input id="vTheme" list="themesList" placeholder="مثال: الرياضة / المدرسة"><datalist id="themesList">${themes.map(t => `<option value="${esc(t)}">`).join('')}</datalist></div>
@@ -257,6 +308,29 @@ function teacherSection(key) {
       <div class="field"><label>مثال (اختياري)</label><input id="vEx" class="fr" dir="ltr" placeholder="Je vais à la bibliothèque."></div>
       <button class="btn primary sm" id="vAdd">ضيفي الكلمة للقاموس ➕</button>
       <div class="msg" id="vMsg"></div>`,
+
+    qr: `
+      <p style="font-size:.9rem;color:var(--ink-soft);margin-bottom:14px;line-height:1.7">
+        ابعتي لكل صف الرابط أو كود الـ <b>QR</b> بتاعه — أول ما الطالب يفتحه يلاقي صفه متحدد جاهز في التسجيل عشان ميتلخبطش!
+      </p>
+      <div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary sm" id="qrPrint">🖨️ طباعة أكواد الـ QR</button>
+      </div>
+      <div class="qr-grid" id="qrPrintArea">
+        ${['1', '2', '3'].map(g => {
+          const url = studentGradeLink(g);
+          return `<div class="qr-card">
+            <div style="margin-bottom:8px">${gradeTag(g)}</div>
+            <h3 style="font-size:1.05rem;margin-bottom:10px">${gradeLabel(g)}</h3>
+            ${makeQrSvg(url, 168)}
+            <div class="fr" style="font-size:.76rem;color:var(--muted);margin:10px 0;word-break:break-all" dir="ltr">${esc(url)}</div>
+            <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap">
+              <button class="btn ghost sm" data-cp-url="${esc(url)}">📋 نسخ الرابط</button>
+              <button class="btn green sm" data-cp-wa="${g}">📱 رسالة واتساب</button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>`,
 
     grammar: `
       <div class="field"><label>الصف الدراسي</label><select id="grGrade">${GRADE_OPTS}</select></div>
@@ -356,22 +430,84 @@ function wireTeacherSection(key) {
   const refresh = () => teacherDash(key);
 
   if (key === 'daily') {
-    $('#dlAdd').onclick = async () => {
-      const body = {
-        title: $('#dlTitle').value.trim(),
-        grade: $('#dlGrade').value,
-        next_date: $('#dlNext').value.trim(),
-        tasks: $('#dlTasks').value.trim(),
-        words: $('#dlWords').value.trim(),
-      };
-      if (!body.title || (!body.tasks && !body.words)) return tMsg('dlMsg', 'اكتبي عنوان الحصة والمهام أو الكلمات المطلوبة', 0);
+    let dlRec = null, dlChunks = [], dlBlob = null, dlSec = 0, dlTimer = null;
+    const rBtn = $('#dlRecBtn'), rTime = $('#dlRecTime'), rPrev = $('#dlRecPrev'), rHint = $('#dlRecHint');
+    rBtn.onclick = async () => {
+      if (dlRec && dlRec.state === 'recording') {
+        dlRec.stop();
+        clearInterval(dlTimer);
+        rBtn.classList.remove('live'); rBtn.textContent = '🎙️';
+        rHint.textContent = 'اتسجل بنجاح ✅ هينزل تلقائيًا مع الحصة.';
+        return;
+      }
       try {
-        await api('teacher/daily', { method: 'POST', body });
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+        dlRec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        dlChunks = []; dlSec = 0; dlBlob = null;
+        dlRec.ondataavailable = e => { if (e.data.size > 0) dlChunks.push(e.data); };
+        dlRec.onstop = () => {
+          stream.getTracks().forEach(t => t.stop());
+          dlBlob = new Blob(dlChunks, { type: dlRec.mimeType || 'audio/webm' });
+          rPrev.src = URL.createObjectURL(dlBlob);
+          rPrev.classList.remove('hidden');
+        };
+        dlRec.start(250);
+        rBtn.classList.add('live'); rBtn.textContent = '⏹️';
+        rHint.textContent = 'جاري التسجيل… دوسي للإيقاف';
+        rTime.textContent = '0:00';
+        dlTimer = setInterval(() => { dlSec++; rTime.textContent = fmtTime(dlSec); }, 1000);
+      } catch {
+        tMsg('dlMsg', 'مقدرتش أفتح المايكروفون — تقدري تكتبي الكلمات والمهام عادي.', 0);
+      }
+    };
+
+    let lastPublishedDaily = null;
+    $('#dlAdd').onclick = async () => {
+      const title = $('#dlTitle').value.trim();
+      const grade = $('#dlGrade').value;
+      const next_date = $('#dlNext').value.trim();
+      const tasks = $('#dlTasks').value.trim();
+      const words = $('#dlWords').value.trim();
+      const add_to_vocab = $('#dlAddVocab').checked;
+      if (!title || (!tasks && !words && !dlBlob)) {
+        return tMsg('dlMsg', 'اكتبي عنوان الحصة والمهام أو الكلمات المطلوبة', 0);
+      }
+      try {
+        let voice_id = 0;
+        if (dlBlob) {
+          tMsg('dlMsg', '⏳ جاري رفع التسجيل الصوتي ونشر الحصة…', 1);
+          const vGrades = grade === 'all' ? ['1', '2', '3'] : [grade];
+          for (const vg of vGrades) {
+            const fd = new FormData();
+            fd.append('audio', dlBlob, 'lesson.webm');
+            fd.append('title', '🎙️ ' + title);
+            fd.append('category', 'حصة اليوم');
+            fd.append('grade', vg);
+            fd.append('duration', String(dlSec || 0));
+            fd.append('mime', dlBlob.type || 'audio/webm');
+            const vr = await api('teacher/voice', { method: 'POST', body: fd });
+            if (vr && vr.id) voice_id = vr.id;
+          }
+        }
+        const res = await api('teacher/daily', {
+          method: 'POST',
+          body: { title, grade, next_date, tasks, words, voice_id, add_to_vocab },
+        });
         S.content = await api('content');
-        toast('تم نشر مهام وكلمات الحصة ✅', true);
-        refresh();
+        lastPublishedDaily = { title, grade, next_date, tasks, words: (S.content.daily_lessons[0] || {}).words || [] };
+        tMsg('dlMsg', `تم نشر الحصة بنجاح ✅${res.added_vocab ? ` (واتضافت ${res.added_vocab} كلمة للقاموس)` : ''}`, 1);
+        $('#dlWaBox').classList.remove('hidden');
+        toast('تم نشر الحصة كاملة للطلبة ✅', true);
       } catch (e) { tMsg('dlMsg', e.message, 0); }
     };
+    $('#dlCopyWa').onclick = () => {
+      if (lastPublishedDaily) copyText(formatDailyWhatsapp(lastPublishedDaily), 'تم نسخ رسالة الحصة لجروب الواتساب 📱');
+    };
+    document.querySelectorAll('[data-wa-daily]').forEach(b => b.onclick = () => {
+      const d = (S.content.daily_lessons || []).find(x => x.id === +b.dataset.waDaily);
+      if (d) copyText(formatDailyWhatsapp(d), 'تم نسخ رسالة الحصة للواتساب 📱');
+    });
     document.querySelectorAll('[data-del="daily_lessons"]').forEach(b => b.onclick = () => {
       confirmModal('متأكدة من مسح مهام الحصة دي؟', async () => {
         try { await api('teacher/del', { method: 'POST', body: { table: 'daily_lessons', id: +b.dataset.id } }); S.content = await api('content'); refresh(); toast('تم المسح ✅'); }
@@ -510,23 +646,72 @@ function wireTeacherSection(key) {
   }
 
   if (key === 'announce') {
+    const TPLS = {
+      session: '📅 تنبيه هام: ميعاد الحصة القادمة يوم [اليوم] الساعة [الساعة]، يرجى مراجعة كلمات حصة اليوم قبل الحضور.',
+      exam: '📝 إعلان امتحان شامل على الوحدة [رقم الوحدة] يوم [اليوم] الساعة [الساعة] — بالتوفيق يا أبطال 🇫🇷',
+      delay: '⏰ تعديل موعد: تم تأجيل حصة يوم [اليوم] إلى يوم [اليوم الجديد] الساعة [الساعة].',
+      rev: '🔥 مراجعة نهائية مهمة جدًا! جهّزوا أسئلتكم واسمعوا الريكوردات الموجودة على المنصة.',
+    };
+    document.querySelectorAll('[data-tpl]').forEach(b => b.onclick = () => {
+      $('#anTxt').value = TPLS[b.dataset.tpl] || '';
+      $('#anTxt').focus();
+    });
+    let lastAnn = null;
     $('#anGo').onclick = async () => {
       const text = $('#anTxt').value.trim();
+      const grade = $('#anGrade').value;
       if (!text) return tMsg('anMsg', 'اكتبي الإعلان', 0);
       try {
-        await api('teacher/announce', { method: 'POST', body: { text, grade: $('#anGrade').value, pinned: $('#anPin').checked } });
-        S.content = await api('content'); $('#anTxt').value = '';
+        await api('teacher/announce', { method: 'POST', body: { text, grade, pinned: $('#anPin').checked } });
+        S.content = await api('content');
+        lastAnn = { text, grade };
+        $('#anTxt').value = '';
+        $('#anCopyWa').classList.remove('hidden');
         tMsg('anMsg', 'اتنشر الإعلان للطلبة ✅', 1);
       } catch (e) { tMsg('anMsg', e.message, 0); }
+    };
+    $('#anCopyWa').onclick = () => {
+      if (lastAnn) copyText(formatAnnounceWhatsapp(lastAnn), 'تم نسخ الإعلان لجروب الواتساب 📱');
     };
   }
 
   if (key === 'vocab') {
+    $('#vbkGo').onclick = async () => {
+      const text = $('#vbkTxt').value.trim();
+      const theme = $('#vbkTheme').value.trim() || 'عام';
+      const grade = $('#vbkGrade').value;
+      if (!text) return tMsg('vbkMsg', 'الصقي قائمة الكلمات الأول', 0);
+      try {
+        const r = await api('teacher/vocab-bulk', { method: 'POST', body: { grade, theme, text } });
+        S.content = await api('content');
+        $('#vbkTxt').value = '';
+        tMsg('vbkMsg', `تمت إضافة ${r.added} كلمة للقاموس بنجاح ✅${r.skipped ? ` (تخطّي ${r.skipped} مكرر/غير واضح)` : ''}`, 1);
+        toast(`اتضافت ${r.added} كلمة دفعة واحدة 🎉`, true);
+      } catch (e) { tMsg('vbkMsg', e.message, 0); }
+    };
     $('#vAdd').onclick = async () => {
       const body = { theme: $('#vTheme').value.trim() || 'عام', grade: $('#vGrade').value, fr: $('#vFr').value.trim(), ar: $('#vAr').value.trim(), example: $('#vEx').value.trim() };
       if (!body.fr || !body.ar) return tMsg('vMsg', 'اكتبي الكلمة والمعنى', 0);
       try { await api('teacher/vocab', { method: 'POST', body }); S.content = await api('content'); $('#vFr').value = $('#vAr').value = $('#vEx').value = ''; tMsg('vMsg', 'اتضافت للقاموس ✅', 1); }
       catch (e) { tMsg('vMsg', e.message, 0); }
+    };
+  }
+
+  if (key === 'qr') {
+    document.querySelectorAll('[data-cp-url]').forEach(b => b.onclick = () => copyText(b.dataset.cpUrl, 'تم نسخ رابط الصف 🔗'));
+    document.querySelectorAll('[data-cp-wa]').forEach(b => b.onclick = () => {
+      const g = b.dataset.cpWa;
+      const msg = `🇫🇷 *أهلاً بأبطال ${gradeLabel(g)}*\nسجّلوا دلوقتي على منصة مدام كريمة للفرنساوي من اللينك الخاص بصفكم:\n${studentGradeLink(g)}\n\n(اكتب اسمك والإيميل وكلمة سر وادخل فورًا من غير تفعيل إيميل 🚀)`;
+      copyText(msg, 'تم نسخ رسالة الدعوة للواتساب 📱');
+    });
+    $('#qrPrint').onclick = () => {
+      const area = $('#qrPrintArea');
+      if (!area) return;
+      const w = window.open('', '_blank', 'width=800,height=600');
+      if (!w) { window.print(); return; }
+      w.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>أكواد QR منصة مدام كريمة</title><style>body{font-family:Arial,sans-serif;text-align:center;padding:24px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.card{border:2px solid #222;border-radius:16px;padding:16px}h2{margin:8px 0}.url{font-size:11px;color:#444;word-break:break-all;margin-top:8px}</style></head><body><h1>🇫🇷 منصة مدام كريمة للثانوية العامة</h1><div class="grid">${['1','2','3'].map(g => `<div class="card"><h2>${gradeLabel(g)}</h2>${makeQrSvg(studentGradeLink(g), 180)}<div class="url">${esc(studentGradeLink(g))}</div></div>`).join('')}</div></body></html>`);
+      w.document.close();
+      setTimeout(() => { w.focus(); w.print(); }, 250);
     };
   }
 
@@ -596,16 +781,21 @@ function wireTeacherSection(key) {
         daily_lessons: (S.content.daily_lessons || []).map(d => [`📝 ${esc(d.title)} ${gradeTag(d.grade)}`, d.id]),
         voices: (S.content.voices || []).map(v => [`🎙️ ${esc(v.title)} ${gradeTag(v.grade)}`, v.id]),
         pdfs: (S.content.pdfs || []).map(p => [`${p.kind === 'book' ? '📚' : '📄'} ${esc(p.title)} ${gradeTag(p.grade)}`, p.id]),
-        announcements: (S.content.announcements || []).map(a => [`📣 ${esc(a.text.slice(0, 70))} ${gradeTag(a.grade)}`, a.id]),
+        announcements: (S.content.announcements || []).map(a => [`📣 ${esc(a.text.slice(0, 70))} ${gradeTag(a.grade)}`, a.id, 'ann']),
         quizzes: (S.content.quizzes || []).map(q => [`⚡ ${esc(q.title)} (${q.questions.length} سؤال) ${gradeTag(q.grade)}`, q.id]),
         grammar: (S.content.grammar || []).map(g => [`📖 ${esc(g.title_ar)} ${gradeTag(g.grade)}`, g.id]),
         vocab: (S.content.vocab || []).map(v => [`<span class="fr">${esc(v.fr)}</span> — ${esc(v.ar)} ${gradeTag(v.grade)}`, v.id]),
         verbs: (S.content.verbs || []).map(v => [`<span class="fr">${esc(v.infinitive)}</span> — ${esc(v.ar)}`, v.id]),
       }[kind] || [];
-      $('#mgrBody').innerHTML = rows.length ? rows.map(([h, id]) => `
+      $('#mgrBody').innerHTML = rows.length ? rows.map(([h, id, extra]) => `
         <div class="vrow" style="margin-bottom:6px"><span style="flex:1;font-size:.88rem">${h}</span>
+        ${extra === 'ann' ? `<button class="act-btn green" data-wa-ann="${id}">📱 واتساب</button>` : ''}
         <button class="del-btn" data-del="${tableMap[kind]}" data-id="${id}">مسح</button></div>`).join('')
         : '<div class="empty">فاضي.</div>';
+      $('#mgrBody').querySelectorAll('[data-wa-ann]').forEach(b => b.onclick = () => {
+        const a = (S.content.announcements || []).find(x => x.id === +b.dataset.waAnn);
+        if (a) copyText(formatAnnounceWhatsapp(a), 'تم نسخ الإعلان للواتساب 📱');
+      });
       $('#mgrBody').querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
         confirmModal('متأكدة من المسح؟', async () => {
           try { await api('teacher/del', { method: 'POST', body: { table: b.dataset.del, id: +b.dataset.id } }); S.content = await api('content'); mgrRender(kind); toast('تم المسح ✅'); }

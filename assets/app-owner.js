@@ -28,6 +28,45 @@ function ownerLogin() {
 let O_DATA = null;
 let O_FILTER = { q: '', grade: 'all', status: 'all' };
 
+function exportStudentsCsv(list) {
+  if (!list.length) return toast('مفيش طلبة في القائمة الحالية للتصدير');
+  const csvCell = val => {
+    let s = String(val ?? '');
+    if (/^[=+\-@]/.test(s)) s = "'" + s;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+  const header = ['الكود', 'الاسم', 'الإيميل', 'الصف', 'النقاط', 'الأيام المتتالية', 'ربط الموبايل', 'الحالة', 'آخر نشاط', 'تاريخ التسجيل'];
+  const rows = list.map(s => [
+    s.code, s.name, s.email || '', gradeLabel(s.grade), s.xp, s.streak,
+    s.device_bound ? 'مربوط' : 'غير مربوط',
+    s.banned ? 'محظور' : 'نشط',
+    s.last_active || '', s.created_at || '',
+  ].map(csvCell).join(','));
+  const bom = '\uFEFF' + [header.map(csvCell).join(','), ...rows].join('\r\n');
+  const blob = new Blob([bom], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `mme-karima-students-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast(`تم تصدير ${list.length} طالب بنجاح 📥`, true);
+}
+
+function buildStudentWhatsappMsg({ name, email, grade, password, code }) {
+  const lines = [
+    `🇫🇷 *أهلاً يا ${name}*`,
+    `تم تجهيز حسابك على منصة مدام كريمة للفرنساوي (${gradeLabel(grade)}):`,
+    `🔗 رابط الدخول لصفك مباشرة:`,
+    studentGradeLink(grade),
+  ];
+  if (email) lines.push(`📧 الإيميل: ${email}`);
+  if (password) lines.push(`🔑 كلمة السر: ${password}`);
+  if (code) lines.push(`🆔 الكود: ${code}`);
+  lines.push('', 'بالتوفيق والدرجة النهائية إن شاء الله ⭐');
+  return lines.join('\n');
+}
+
 async function ownerHome() {
   app().innerHTML = '<div class="spinner"></div>';
   try { O_DATA = await api('owner/dashboard'); }
@@ -57,7 +96,9 @@ function renderOwnerDashboard() {
 
     <div class="chips" style="margin-bottom:14px">
       <button class="btn green sm" id="oAddStu">➕ إضافة طالب يدويًا</button>
+      <button class="btn primary sm" id="oExportCsv">📥 تصدير كشف الطلبة (CSV)</button>
       <button class="btn primary sm" id="oDailyMgr">📝 مهام وكلمات الحصة</button>
+      <button class="btn ghost sm" id="oQrMgr">🔗 روابط و QR الصفوف</button>
       <button class="btn primary sm" id="oTeacherPw">🔑 تعيين باسورد مدام كريمة</button>
       <button class="btn ghost sm" id="oOwnerPw">🛡️ تغيير باسورد الإدارة</button>
       <button class="btn ghost sm" id="oContentMgr">📚 إدارة المحتوى (${(counts.vocab||0)} كلمة · ${(counts.pdfs||0)} PDF · ${(counts.voices||0)} ريكورد)</button>
@@ -94,6 +135,7 @@ function renderOwnerDashboard() {
             <td>${s.banned ? `<span class="grade-tag g3">محظور</span>` : '<span class="grade-tag g1">نشط</span>'}</td>
             <td style="white-space:nowrap">
               <button class="act-btn blue" data-oedit="${esc(s.code)}">تعديل</button>
+              <button class="act-btn green" data-ocopy="${esc(s.code)}">📱 واتساب</button>
               <button class="act-btn ${s.banned ? 'green' : 'warn'}" data-oban="${esc(s.code)}">${s.banned ? 'فك الحظر' : 'حظر'}</button>
               ${s.device_bound ? `<button class="act-btn" data-oreset="${esc(s.code)}">فك الموبايل</button>` : ''}
               <button class="del-btn" data-odel="${esc(s.code)}">حذف</button>
@@ -108,10 +150,17 @@ function renderOwnerDashboard() {
   $('#oStatF').onchange = e => { O_FILTER.status = e.target.value; renderOwnerDashboard(); };
 
   $('#oAddStu').onclick = () => openStudentModal(null);
+  $('#oExportCsv').onclick = () => exportStudentsCsv(list);
   $('#oDailyMgr').onclick = () => teacherDash('daily');
+  $('#oQrMgr').onclick = () => teacherSection('qr');
   $('#oTeacherPw').onclick = () => openTeacherPwModal();
   $('#oOwnerPw').onclick = () => openOwnerPwModal();
   $('#oContentMgr').onclick = () => teacherDash('manage');
+
+  document.querySelectorAll('[data-ocopy]').forEach(b => b.onclick = () => {
+    const stu = students.find(x => x.code === b.dataset.ocopy);
+    if (stu) copyText(buildStudentWhatsappMsg(stu), `تم نسخ بيانات ${stu.name} للواتساب 📱`);
+  });
 
   document.querySelectorAll('[data-oedit]').forEach(b => b.onclick = () => {
     const stu = students.find(x => x.code === b.dataset.oedit);
@@ -179,10 +228,21 @@ function openStudentModal(stu) {
       xp: Number($('#osXp', m).value) || 0,
     };
     try {
-      await api(isEdit ? 'owner/student-update' : 'owner/student-create', { method: 'POST', body });
-      m.remove();
+      const r = await api(isEdit ? 'owner/student-update' : 'owner/student-create', { method: 'POST', body });
       toast(isEdit ? 'تم تحديث البيانات ✅' : 'تمت إضافة الطالب ✅', true);
-      ownerHome();
+      const savedCode = (r && r.code) || (stu && stu.code) || '';
+      const waMsg = buildStudentWhatsappMsg({ ...body, code: savedCode });
+      m.innerHTML = `<div class="modal">
+        <h2>✅ تم الحفظ بنجاح</h2>
+        <p style="margin-bottom:10px">تقدر تنسخ رسالة فيها بيانات الدخول جاهزة وتبعتها للطالب على الواتساب:</p>
+        <textarea id="osWaTxt" rows="6" readonly style="width:100%;border:1.5px solid var(--line);border-radius:12px;background:rgba(255,255,255,.06);color:var(--ink);padding:10px;font-size:.86rem;line-height:1.65;margin-bottom:12px">${esc(waMsg)}</textarea>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <button class="btn green sm" id="osCopyWa">📋 نسخ رسالة الواتساب</button>
+          <button class="btn ghost sm" id="osDone">إغلاق</button>
+        </div>
+      </div>`;
+      $('#osCopyWa', m).onclick = () => copyText(waMsg, 'تم نسخ بيانات الطالب للواتساب 📱');
+      $('#osDone', m).onclick = () => { m.remove(); ownerHome(); };
     } catch (e) { $('#osMsg', m).textContent = e.message; }
   };
 }
