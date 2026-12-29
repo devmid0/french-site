@@ -53,11 +53,11 @@ a{color:inherit}
 .brand-flag i:nth-child(1){background:#3E5BFF}
 .brand-flag i:nth-child(2){background:#F6EFE0}
 .brand-flag i:nth-child(3){background:#FF3B57}
-.nav-pills{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:4px 2px;flex:1}
+.nav-pills{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;padding:4px 2px;flex:1}
 .nav-pills::-webkit-scrollbar{display:none}
 .nav-pills a{
-  white-space:nowrap;text-decoration:none;font-size:.84rem;font-weight:500;color:var(--ink-soft);
-  padding:7px 12px;border-radius:999px;border:1px solid transparent;transition:background .18s,color .18s;
+  white-space:nowrap;text-decoration:none;font-size:.81rem;font-weight:500;color:var(--ink-soft);
+  padding:6px 9px;border-radius:999px;border:1px solid transparent;transition:background .18s,color .18s;
 }
 .nav-pills a:hover{color:var(--ink);background:rgba(255,255,255,.07)}
 .nav-pills a.on{color:#0C1228;background:var(--gold);border-color:var(--gold);font-weight:700}
