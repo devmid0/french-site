@@ -326,9 +326,14 @@ a{color:inherit}
 .rec-btn{
   width:84px;height:84px;border-radius:50%;background:var(--red);color:#fff;font-size:2rem;
   display:grid;place-items:center;margin:0 auto 10px;box-shadow:0 12px 28px -8px rgba(255,77,109,.6);
+  transition:transform .15s,background .15s;cursor:pointer;
 }
+.rec-btn:hover{transform:scale(1.06)}
 .rec-btn.live{background:var(--green);color:#062317;animation:pulse 1s infinite}
-.rec-timer{font-family:'Fraunces',serif;font-size:1.5rem;font-weight:700;color:var(--gold)}
+.rec-timer{font-family:'Fraunces',serif;font-size:1.55rem;font-weight:700;color:var(--gold)}
+.rec-meter{display:flex;align-items:center;justify-content:center;gap:4px;height:28px;margin:10px auto 6px;max-width:220px}
+.rec-meter i{width:6px;min-height:4px;height:4px;border-radius:4px;background:var(--green);transition:height .06s linear;opacity:.85}
+.rec-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px}
 
 /* ---------- OCR Scanner cards ---------- */
 .ocr-card{

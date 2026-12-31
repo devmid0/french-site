@@ -255,15 +255,7 @@ function teacherSection(key) {
       <label style="display:flex;align-items:center;gap:8px;margin:12px 0;font-size:.9rem;cursor:pointer">
         <input type="checkbox" id="dlAddVocab" checked> 📚 أضيفي الكلمات دي للقاموس كمان تلقائيًا
       </label>
-      <div class="rec-box" style="padding:14px">
-        <div style="font-size:.86rem;font-weight:700;margin-bottom:8px">🎙️ تسجيل صوتي سريع مع الحصة (اختياري)</div>
-        <div style="display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap">
-          <button class="rec-btn" style="width:56px;height:56px;font-size:1.35rem;margin:0" id="dlRecBtn" type="button">🎙️</button>
-          <span class="rec-timer" style="font-size:1.2rem" id="dlRecTime">0:00</span>
-          <span style="font-size:.82rem;color:var(--ink-soft)" id="dlRecHint">دوسي وسجلي نطق الكلمات أو ملخص الحصة</span>
-        </div>
-        <audio id="dlRecPrev" controls class="hidden" style="width:100%;margin-top:10px"></audio>
-      </div>
+      <div id="dlRecBox"></div>
       <button class="btn primary" style="width:100%;justify-content:center;margin-top:10px" id="dlAdd">🚀 انشري الحصة كلها للطلبة</button>
       <div class="msg" id="dlMsg"></div>
       <div id="dlWaBox" class="hidden" style="margin-top:10px;text-align:center">
@@ -279,12 +271,7 @@ function teacherSection(key) {
       </div>`,
 
     voice: `
-      <div class="rec-box">
-        <button class="rec-btn" id="recBtn" type="button">🎙️</button>
-        <div class="rec-timer" id="recTime">0:00</div>
-        <p style="font-size:.86rem;color:var(--ink-soft);margin-top:6px" id="recHint">دوسي على الزرار الأحمر واتكلمي زي تسجيل الواتساب، ولما تخلصي دوسي تاني.</p>
-        <audio id="recPrev" controls class="hidden" style="width:100%;margin-top:12px"></audio>
-      </div>
+      <div id="vcRecBox"></div>
       <div class="field"><label>أو اختاري ملف صوتي جاهز من الموبايل (اختياري)</label><input type="file" id="vcFile" accept="audio/*"></div>
       <div class="field"><label>عنوان التسجيل (مثال: تلخيص الوحدة الأولى / نطق كلمات الرياضة)</label><input id="vcTitle" placeholder="عنوان واضح للطلبة"></div>
       <div class="grid2">
@@ -484,41 +471,196 @@ function teacherSection(key) {
   wireTeacherSection(key);
 }
 
+/* ---------- Studio-Quality WhatsApp Voice Recorder (Web Audio Boost + Cross-Browser MIME) ---------- */
+function pickAudioMime() {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+  const list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/aac'];
+  return list.find(m => MediaRecorder.isTypeSupported(m)) || '';
+}
+
+function mountVoiceRecorder(boxSel, { compact = false, heading = '', onError = () => {} } = {}) {
+  const box = $(boxSel);
+  const state = { blob: null, sec: 0, mime: '' };
+  if (!box) return state;
+
+  box.innerHTML = `<div class="rec-box" style="${compact ? 'padding:14px' : ''}">
+    ${heading ? `<div style="font-size:.86rem;font-weight:700;margin-bottom:8px">${heading}</div>` : ''}
+    <button class="rec-btn" style="${compact ? 'width:64px;height:64px;font-size:1.55rem' : ''}" id="rbMain" type="button">🎙️</button>
+    <div class="rec-timer" style="${compact ? 'font-size:1.25rem' : ''}" id="rbTime">0:00</div>
+    <div class="rec-meter hidden" id="rbMeter">${Array.from({ length: 12 }, () => '<i></i>').join('')}</div>
+    <p style="font-size:.84rem;color:var(--ink-soft);margin-top:6px" id="rbHint">دوسي على المايك واتكلمي براحتك — جودة صوت عالية ونقية.</p>
+    <div class="rec-actions hidden" id="rbRecActs">
+      <button type="button" class="btn ghost sm" id="rbPause">⏸️ إيقاف مؤقت</button>
+      <button type="button" class="btn green sm" id="rbStop">⏹️ حفظ التسجيل</button>
+      <button type="button" class="btn red sm" id="rbCancel">🗑️ إلغاء</button>
+    </div>
+    <audio id="rbPrev" controls class="hidden" style="width:100%;margin-top:12px"></audio>
+    <div class="rec-actions hidden" id="rbDoneActs">
+      <button type="button" class="btn ghost sm" id="rbRedo">🔄 تسجيل من جديد</button>
+      <button type="button" class="btn red sm" id="rbClear">🗑️ مسح</button>
+    </div>
+  </div>`;
+
+  const mainBtn = $('#rbMain', box), timeEl = $('#rbTime', box), meterEl = $('#rbMeter', box);
+  const bars = [...meterEl.querySelectorAll('i')], hintEl = $('#rbHint', box);
+  const recActs = $('#rbRecActs', box), doneActs = $('#rbDoneActs', box), prevEl = $('#rbPrev', box);
+  const pauseBtn = $('#rbPause', box), stopBtn = $('#rbStop', box), cancelBtn = $('#rbCancel', box);
+  const redoBtn = $('#rbRedo', box), clearBtn = $('#rbClear', box);
+
+  let mediaRec = null, rawStream = null, audioCtx = null, rafId = 0, timer = null, chunks = [], cancelled = false;
+
+  const cleanupAudio = () => {
+    cancelAnimationFrame(rafId);
+    clearInterval(timer);
+    if (rawStream) { rawStream.getTracks().forEach(t => t.stop()); rawStream = null; }
+    if (audioCtx) { try { audioCtx.close(); } catch { /* ignore */ } audioCtx = null; }
+    meterEl.classList.add('hidden');
+    bars.forEach(b => b.style.height = '4px');
+  };
+
+  const resetUi = (msg = 'دوسي على المايك واتكلمي براحتك — جودة صوت عالية ونقية.') => {
+    state.blob = null; state.sec = 0; state.mime = '';
+    mainBtn.classList.remove('live'); mainBtn.textContent = '🎙️';
+    recActs.classList.add('hidden');
+    doneActs.classList.add('hidden');
+    prevEl.classList.add('hidden'); prevEl.src = '';
+    timeEl.textContent = '0:00';
+    hintEl.textContent = msg;
+  };
+
+  const finishRec = (doCancel = false) => {
+    cancelled = doCancel;
+    if (mediaRec && mediaRec.state !== 'inactive') {
+      try { mediaRec.stop(); } catch { cleanupAudio(); }
+    } else {
+      cleanupAudio();
+    }
+    if (doCancel) resetUi('تم إلغاء التسجيل — تقدري تسجلي من جديد.');
+  };
+
+  const startRec = async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      const m = 'المتصفح مش بيدعم تسجيل المايك — اختاري ملف صوتي من الجهاز.';
+      hintEl.textContent = m; return onError(m);
+    }
+    try {
+      rawStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      let recordStream = rawStream;
+      let analyser = null;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        try {
+          audioCtx = new AC();
+          const src = audioCtx.createMediaStreamSource(rawStream);
+          const hp = audioCtx.createBiquadFilter();
+          hp.type = 'highpass'; hp.frequency.value = 85;
+          const comp = audioCtx.createDynamicsCompressor();
+          comp.threshold.value = -20; comp.knee.value = 12; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.15;
+          const gain = audioCtx.createGain();
+          gain.gain.value = 1.65;
+          analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 64;
+          const dest = audioCtx.createMediaStreamDestination();
+          src.connect(hp); hp.connect(comp); comp.connect(gain);
+          gain.connect(dest); gain.connect(analyser);
+          recordStream = dest.stream;
+        } catch {
+          recordStream = rawStream;
+        }
+      }
+
+      const mime = pickAudioMime();
+      const recOpts = { audioBitsPerSecond: 96000 };
+      if (mime) recOpts.mimeType = mime;
+      try { mediaRec = new MediaRecorder(recordStream, recOpts); }
+      catch { mediaRec = new MediaRecorder(rawStream); }
+
+      chunks = []; cancelled = false; state.sec = 0; state.blob = null;
+      state.mime = mediaRec.mimeType || mime || 'audio/webm';
+      mediaRec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+      mediaRec.onstop = () => {
+        cleanupAudio();
+        if (cancelled || !chunks.length) return;
+        const finalType = mediaRec.mimeType || state.mime || 'audio/webm';
+        state.mime = finalType;
+        state.blob = new Blob(chunks, { type: finalType });
+        prevEl.src = URL.createObjectURL(state.blob);
+        prevEl.classList.remove('hidden');
+        mainBtn.classList.remove('live'); mainBtn.textContent = '🎙️';
+        recActs.classList.add('hidden');
+        doneActs.classList.remove('hidden');
+        hintEl.textContent = `التسجيل جاهز وبجودة عالية ✅ (${fmtTime(state.sec)} · ${Math.max(1, Math.round(state.blob.size / 1024))} KB)`;
+      };
+
+      mediaRec.start(250);
+      prevEl.classList.add('hidden'); doneActs.classList.add('hidden');
+      recActs.classList.remove('hidden');
+      mainBtn.classList.add('live'); mainBtn.textContent = '⏹️';
+      pauseBtn.textContent = '⏸️ إيقاف مؤقت';
+      hintEl.textContent = '🔴 جاري التسجيل… اتكلمي قريب من المايك، ولما تخلصي دوسي «حفظ التسجيل»';
+      timeEl.textContent = '0:00';
+
+      if (analyser) {
+        meterEl.classList.remove('hidden');
+        const freq = new Uint8Array(analyser.frequencyBinCount);
+        const draw = () => {
+          analyser.getByteFrequencyData(freq);
+          bars.forEach((b, i) => {
+            const v = freq[(i * 2) % freq.length] || 0;
+            b.style.height = Math.max(4, Math.min(28, Math.round(4 + (v / 255) * 24))) + 'px';
+          });
+          rafId = requestAnimationFrame(draw);
+        };
+        draw();
+      }
+      timer = setInterval(() => {
+        if (mediaRec && mediaRec.state === 'recording') {
+          state.sec++; timeEl.textContent = fmtTime(state.sec);
+        }
+      }, 1000);
+    } catch (err) {
+      cleanupAudio();
+      const denied = err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError');
+      const m = denied
+        ? 'لازم تسمحي بصلاحية المايكروفون من علامة القفل فوق 🔒 عشان تسجلي.'
+        : 'مقدرتش أفتح المايكروفون — اتأكدي إن مفيش برنامج تاني ساحب المايك.';
+      hintEl.textContent = m;
+      onError(m);
+    }
+  };
+
+  mainBtn.onclick = () => {
+    if (mediaRec && (mediaRec.state === 'recording' || mediaRec.state === 'paused')) finishRec(false);
+    else startRec();
+  };
+  stopBtn.onclick = () => finishRec(false);
+  cancelBtn.onclick = () => finishRec(true);
+  pauseBtn.onclick = () => {
+    if (!mediaRec) return;
+    if (mediaRec.state === 'recording' && typeof mediaRec.pause === 'function') {
+      mediaRec.pause(); pauseBtn.textContent = '▶️ استكمال';
+      hintEl.textContent = '⏸️ التسجيل متوقف مؤقتاً…';
+    } else if (mediaRec.state === 'paused' && typeof mediaRec.resume === 'function') {
+      mediaRec.resume(); pauseBtn.textContent = '⏸️ إيقاف مؤقت';
+      hintEl.textContent = '🔴 جاري التسجيل…';
+    }
+  };
+  redoBtn.onclick = () => startRec();
+  clearBtn.onclick = () => resetUi();
+  return state;
+}
+
 function wireTeacherSection(key) {
   const refresh = () => teacherDash(key);
 
   if (key === 'daily') {
-    let dlRec = null, dlChunks = [], dlBlob = null, dlSec = 0, dlTimer = null;
-    const rBtn = $('#dlRecBtn'), rTime = $('#dlRecTime'), rPrev = $('#dlRecPrev'), rHint = $('#dlRecHint');
-    rBtn.onclick = async () => {
-      if (dlRec && dlRec.state === 'recording') {
-        dlRec.stop();
-        clearInterval(dlTimer);
-        rBtn.classList.remove('live'); rBtn.textContent = '🎙️';
-        rHint.textContent = 'اتسجل بنجاح ✅ هينزل تلقائيًا مع الحصة.';
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-        dlRec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-        dlChunks = []; dlSec = 0; dlBlob = null;
-        dlRec.ondataavailable = e => { if (e.data.size > 0) dlChunks.push(e.data); };
-        dlRec.onstop = () => {
-          stream.getTracks().forEach(t => t.stop());
-          dlBlob = new Blob(dlChunks, { type: dlRec.mimeType || 'audio/webm' });
-          rPrev.src = URL.createObjectURL(dlBlob);
-          rPrev.classList.remove('hidden');
-        };
-        dlRec.start(250);
-        rBtn.classList.add('live'); rBtn.textContent = '⏹️';
-        rHint.textContent = 'جاري التسجيل… دوسي للإيقاف';
-        rTime.textContent = '0:00';
-        dlTimer = setInterval(() => { dlSec++; rTime.textContent = fmtTime(dlSec); }, 1000);
-      } catch {
-        tMsg('dlMsg', 'مقدرتش أفتح المايكروفون — تقدري تكتبي الكلمات والمهام عادي.', 0);
-      }
-    };
+    const recState = mountVoiceRecorder('#dlRecBox', {
+      compact: true,
+      heading: '🎙️ تسجيل صوتي مع الحصة (جودة عالية — اختياري)',
+      onError: m => tMsg('dlMsg', m, 0),
+    });
 
     let lastPublishedDaily = null;
     $('#dlAdd').onclick = async () => {
@@ -528,8 +670,10 @@ function wireTeacherSection(key) {
       const tasks = $('#dlTasks').value.trim();
       const words = $('#dlWords').value.trim();
       const add_to_vocab = $('#dlAddVocab').checked;
+      const dlBlob = recState.blob;
+      const dlSec = recState.sec;
       if (!title || (!tasks && !words && !dlBlob)) {
-        return tMsg('dlMsg', 'اكتبي عنوان الحصة والمهام أو الكلمات المطلوبة', 0);
+        return tMsg('dlMsg', 'اكتبي عنوان الحصة والمهام أو الكلمات المطلوبة أو سجلي صوت', 0);
       }
       try {
         let voice_id = 0;
@@ -543,7 +687,7 @@ function wireTeacherSection(key) {
               title: '🎙️ ' + title,
               grades: grade === 'all' ? ['1', '2', '3'] : [grade],
               duration: dlSec || 0,
-              mime: dlBlob.type || 'audio/webm',
+              mime: recState.mime || dlBlob.type || 'audio/webm',
             } : null,
             dailyPayload: { title, grade, next_date, tasks, words, add_to_vocab },
           });
@@ -557,14 +701,15 @@ function wireTeacherSection(key) {
             if (dlBlob) {
               tMsg('dlMsg', '⏳ جاري رفع التسجيل الصوتي ونشر الحصة…', 1);
               const vGrades = grade === 'all' ? ['1', '2', '3'] : [grade];
+              const ext = (recState.mime || '').includes('mp4') ? 'm4a' : 'webm';
               for (const vg of vGrades) {
                 const fd = new FormData();
-                fd.append('audio', dlBlob, 'lesson.webm');
+                fd.append('audio', dlBlob, `lesson.${ext}`);
                 fd.append('title', '🎙️ ' + title);
                 fd.append('category', 'حصة اليوم');
                 fd.append('grade', vg);
                 fd.append('duration', String(dlSec || 0));
-                fd.append('mime', dlBlob.type || 'audio/webm');
+                fd.append('mime', recState.mime || dlBlob.type || 'audio/webm');
                 const vr = await api('teacher/voice', { method: 'POST', body: fd });
                 if (vr && vr.id) voice_id = vr.id;
               }
@@ -612,50 +757,22 @@ function wireTeacherSection(key) {
   }
 
   if (key === 'voice') {
-    let mediaRec = null, chunks = [], recBlob = null, recSec = 0, timer = null;
-    const btn = $('#recBtn'), tEl = $('#recTime'), prev = $('#recPrev'), hint = $('#recHint');
-    btn.onclick = async () => {
-      if (mediaRec && mediaRec.state === 'recording') {
-        mediaRec.stop();
-        clearInterval(timer);
-        btn.classList.remove('live'); btn.textContent = '🎙️';
-        hint.textContent = 'تم التسجيل ✅ تقدري تسمعيه تحت قبل النشر.';
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-        mediaRec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-        chunks = []; recSec = 0; recBlob = null;
-        mediaRec.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
-        mediaRec.onstop = () => {
-          stream.getTracks().forEach(t => t.stop());
-          recBlob = new Blob(chunks, { type: mediaRec.mimeType || 'audio/webm' });
-          prev.src = URL.createObjectURL(recBlob);
-          prev.classList.remove('hidden');
-        };
-        mediaRec.start(250);
-        btn.classList.add('live'); btn.textContent = '⏹️';
-        hint.textContent = 'جاري التسجيل الآن… دوسي للإيقاف';
-        tEl.textContent = '0:00';
-        timer = setInterval(() => { recSec++; tEl.textContent = fmtTime(recSec); }, 1000);
-      } catch {
-        tMsg('vcMsg', 'مقدرتش أفتح المايكروفون — تأكدي من صلاحية المايك أو اختاري ملف صوتي.', 0);
-      }
-    };
+    const recState = mountVoiceRecorder('#vcRecBox', { onError: m => tMsg('vcMsg', m, 0) });
 
     $('#vcUp').onclick = async () => {
-      const f = $('#vcFile').files[0] || recBlob;
+      const f = $('#vcFile').files[0] || recState.blob;
       if (!f) return tMsg('vcMsg', 'سجلي بصوتك الأول أو اختاري ملف صوتي', 0);
       const title = $('#vcTitle').value.trim();
       if (!title) return tMsg('vcMsg', 'اكتبي عنوان للتسجيل الصوتي', 0);
+      const mime = f.type || recState.mime || 'audio/webm';
+      const ext = mime.includes('mp4') ? 'm4a' : 'webm';
       const fd = new FormData();
-      fd.append('audio', f, f.name || 'voice.webm');
+      fd.append('audio', f, f.name || `voice.${ext}`);
       fd.append('title', title);
       fd.append('category', $('#vcCat').value);
       fd.append('grade', $('#vcGrade').value);
-      fd.append('duration', String(recSec || 0));
-      fd.append('mime', f.type || 'audio/webm');
+      fd.append('duration', String(recState.sec || 0));
+      fd.append('mime', mime);
       tMsg('vcMsg', 'جاري رفع التسجيل…', 1);
       try {
         const res = await apiOrQueue('teacher/voice', { method: 'POST', body: fd }, `فويس نوت: ${title}`);

@@ -1,13 +1,13 @@
-const CACHE = 'mme-karima-v9';
+const CACHE = 'mme-karima-v10';
 const SHELL = [
   './',
   './index.html',
-  './assets/styles.css?v=11',
-  './assets/app-core.js?v=11',
-  './assets/dict-data.js?v=11',
-  './assets/app-views.js?v=11',
-  './assets/app-teacher.js?v=11',
-  './assets/app-owner.js?v=11',
+  './assets/styles.css?v=12',
+  './assets/app-core.js?v=12',
+  './assets/dict-data.js?v=12',
+  './assets/app-views.js?v=12',
+  './assets/app-teacher.js?v=12',
+  './assets/app-owner.js?v=12',
   './assets/manifest.webmanifest',
 ];
 
@@ -45,8 +45,8 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // Cache PDFs & Voice Notes (non-range) for offline study once opened
-  if ((url.pathname.endsWith('/api/pdf') || url.pathname.endsWith('/api/voice')) && !req.headers.has('range')) {
+  // Cache PDFs, Voice Notes, & French TTS Audio (non-range) for offline study once opened
+  if ((url.pathname.endsWith('/api/pdf') || url.pathname.endsWith('/api/voice') || url.pathname.endsWith('/api/tts')) && !req.headers.has('range')) {
     e.respondWith(
       caches.match(req).then(hit => hit || fetch(req).then(res => {
         if (res.ok) caches.open(CACHE).then(c => c.put(req, res.clone()));

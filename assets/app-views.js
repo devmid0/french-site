@@ -323,12 +323,23 @@ function playVoiceInline(btn) {
   if (curAudio) { curAudio.pause(); if (curBtn) curBtn.textContent = '▶'; }
   const a = new Audio(apiUrl(`voice?id=${id}`));
   a.datasetId = id;
+  a.volume = 1;
   const spdBtn = wrap ? $('[data-spd]', wrap) : null;
   a.playbackRate = spdBtn ? (parseFloat(spdBtn.textContent) || 1) : 1;
   curAudio = a; curBtn = btn;
-  btn.textContent = '⏸';
+  btn.textContent = '⏳';
   const waveBars = wrap ? wrap.querySelectorAll('.vnote-wave i') : [];
+  const waveBox = wrap ? $('.vnote-wave', wrap) : null;
   const timeEl = wrap ? $('.v-time', wrap) : null;
+  if (waveBox) {
+    waveBox.onclick = e => {
+      if (!a.duration || !isFinite(a.duration)) return;
+      const r = waveBox.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      a.currentTime = pct * a.duration;
+    };
+  }
+  a.onplaying = () => { btn.textContent = '⏸'; };
   a.ontimeupdate = () => {
     if (!a.duration || !isFinite(a.duration)) return;
     const pct = a.currentTime / a.duration;
