@@ -388,6 +388,9 @@ export async function onRequest({ request, env, params }) {
       const out = await assembleChunks(env, 'voice_chunks', 'voice_id', id);
       const total = out.byteLength;
       const mime = row.mime || 'audio/webm';
+      if (!total) {
+        return new Response(out, { status: 200, headers: { 'content-type': mime, 'content-length': '0', ...corsHeaders(request) } });
+      }
       const range = request.headers.get('range');
       if (range) {
         const m = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -417,6 +420,37 @@ export async function onRequest({ request, env, params }) {
           ...corsHeaders(request),
         },
       });
+    }
+
+    if (method === 'GET' && route === 'tts') {
+      const q = String(url.searchParams.get('q') || url.searchParams.get('text') || '').trim().slice(0, 200);
+      if (!q) return json({ error: 'missing text' }, 400, request);
+      const sources = [
+        `https://translate.google.com/translate_tts?ie=UTF-8&tl=fr&client=tw-ob&q=${encodeURIComponent(q)}`,
+        `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(q)}&le=fr`,
+      ];
+      for (const src of sources) {
+        try {
+          const r = await fetch(src, {
+            headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+          });
+          const ct = r.headers.get('content-type') || '';
+          if (r.ok && (ct.includes('audio') || ct.includes('mpeg') || ct.includes('octet-stream'))) {
+            const buf = await r.arrayBuffer();
+            if (buf.byteLength > 200) {
+              return new Response(buf, {
+                status: 200,
+                headers: {
+                  'content-type': 'audio/mpeg',
+                  'cache-control': 'public, max-age=31536000, immutable',
+                  ...corsHeaders(request),
+                },
+              });
+            }
+          }
+        } catch { /* try next source */ }
+      }
+      return json({ error: 'tts unavailable' }, 502, request);
     }
 
     /* ------- student auth (no email verification, 1 mobile = 1 account) ------- */

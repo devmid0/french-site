@@ -163,5 +163,8 @@ check('daily lesson in content', r.payload.daily_lessons.length === 1 && r.paylo
 r = await call('POST', 'teacher/del', { headers: oAuth, body: { table: 'daily_lessons', id: dlId } });
 check('delete daily lesson', r.status === 200);
 
+r = await call('GET', 'tts');
+check('tts missing text 400', r.status === 400);
+
 console.log(fails ? `\n${fails} FAILURES` : '\nALL PASS');
 process.exit(fails ? 1 : 0);

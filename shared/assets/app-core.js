@@ -570,25 +570,80 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
 }
 
-/* ---------- TTS ---------- */
-function loadVoices() { S.voices = speechSynthesis.getVoices(); }
-if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
-function speakFr(text, btn, rate = 0.88) {
-  if (!('speechSynthesis' in window)) return toast('المتصفح مش بيدعم النطق');
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'fr-FR'; u.rate = rate;
-  const v = S.voices.find(v => v.lang && v.lang.toLowerCase().startsWith('fr'));
-  if (v) u.voice = v;
-  speechSynthesis.cancel();
-  if (btn) { btn.classList.add('speaking'); u.onend = u.onerror = () => btn.classList.remove('speaking'); }
-  speechSynthesis.speak(u);
+/* ---------- TTS (Server Studio French Audio + Offline Web Speech Fallback) ---------- */
+let ttsAudio = null;
+let ttsTimer = null;
+function loadVoices() {
+  if ('speechSynthesis' in window) S.voices = speechSynthesis.getVoices();
 }
+if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+
+function cleanSpeakText(text) {
+  return String(text || '')
+    .replace(/\s*\((?:m|f|pl|m\.pl|f\.pl|le|la)\)\s*/gi, ' ')
+    .replace(/\((?:e|s|es|se|ne)\)/gi, '')
+    .replace(/\s*≠\s*/g, ', contraire de ')
+    .replace(/\s*\/\s*/g, ', ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function speakBrowserFallback(q, btn, rate = 0.9) {
+  if (!('speechSynthesis' in window)) {
+    if (btn) btn.classList.remove('speaking');
+    return toast('شغّل النت مرة لسماع النطق');
+  }
+  loadVoices();
+  const frVoice = S.voices.find(v => v.lang && v.lang.toLowerCase().startsWith('fr'));
+  if (!frVoice && !navigator.onLine) {
+    if (btn) btn.classList.remove('speaking');
+    return toast('شغّل النت مرة لسماع نطق الكلمات أو ثبّت الصوت الفرنسي');
+  }
+  try { speechSynthesis.cancel(); } catch { /* ignore */ }
+  clearTimeout(ttsTimer);
+  ttsTimer = setTimeout(() => {
+    const u = new SpeechSynthesisUtterance(q);
+    u.lang = 'fr-FR';
+    u.rate = rate;
+    u.volume = 1;
+    if (frVoice) u.voice = frVoice;
+    if (btn) btn.classList.add('speaking');
+    const done = () => { if (btn) btn.classList.remove('speaking'); };
+    u.onend = done;
+    u.onerror = () => { done(); toast('تعذّر تشغيل النطق على هذا الجهاز'); };
+    try { speechSynthesis.speak(u); } catch { done(); }
+  }, 40);
+}
+
+function speakFr(text, btn, rate = 0.95) {
+  const q = cleanSpeakText(text);
+  if (!q) return;
+  document.querySelectorAll('.speak-btn.speaking').forEach(x => x.classList.remove('speaking'));
+  if ('speechSynthesis' in window) { try { speechSynthesis.cancel(); } catch { /* ignore */ } }
+  if (ttsAudio) { ttsAudio.pause(); ttsAudio.onended = ttsAudio.onerror = null; }
+
+  const a = ttsAudio || (ttsAudio = new Audio());
+  a.src = apiUrl(`tts?q=${encodeURIComponent(q)}`);
+  a.playbackRate = rate;
+  a.volume = 1;
+  if (btn) btn.classList.add('speaking');
+  let fellBack = false;
+  const fallback = () => {
+    if (fellBack) return;
+    fellBack = true;
+    speakBrowserFallback(q, btn, rate);
+  };
+  a.onended = () => { if (btn) btn.classList.remove('speaking'); };
+  a.onerror = fallback;
+  const p = a.play();
+  if (p && typeof p.catch === 'function') p.catch(fallback);
+}
+
 function speakBtn(text, mini) {
-  return `<button class="speak-btn${mini ? ' mini' : ''}" data-say="${encodeURIComponent(text)}">🔊 <span class="fr" style="font-style:italic">écouter</span></button>`;
+  return `<button type="button" class="speak-btn${mini ? ' mini' : ''}" data-say="${encodeURIComponent(text)}">🔊 <span class="fr" style="font-style:italic">écouter</span></button>`;
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-say]');
-  if (b) speakFr(decodeURIComponent(b.dataset.say), b);
+  if (b) { e.preventDefault(); speakFr(decodeURIComponent(b.dataset.say), b); }
 });
 
 /* ---------- XP & Offline sync ---------- */
